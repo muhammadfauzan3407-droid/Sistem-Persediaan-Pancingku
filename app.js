@@ -1,9 +1,15 @@
 const state = {
   products: [],
+  stockReport: [],
   movements: [],
+  opnames: [],
+  receipts: [],
+  issues: [],
+  returns: [],
   categories: [],
   suppliers: [],
-  remote: false,
+  profiles: [],
+  currentProfile: null,
   view: 'dashboard',
   supabase: null,
   session: null,
@@ -11,38 +17,57 @@ const state = {
 };
 
 const AUTH_SESSION_KEY = 'pancingku-auth-session';
+const SUPABASE_CONFIG_KEY = 'pancingku-supabase-config';
 const DEFAULT_SUPABASE = {
   url: 'https://jgozamfkazsgcuoihael.supabase.co',
-  publishableKey: 'sb_publishable_G1UqqY5wrcHQyA0Eur1yvQ_To_yqsTj',
+  publishableKey: 'sb_publishable_G1UqqY5wrcHQyA0Eur1yvQ_To_yqsj',
 };
-const money = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 });
-const number = new Intl.NumberFormat('id-ID');
 const byId = (id) => document.getElementById(id);
-const escapeHtml = (value = '') => String(value).replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+const number = new Intl.NumberFormat('id-ID');
+const escapeHtml = (value = '') => String(value).replace(/[&<>"']/g, (character) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+})[character]);
 const getCategoryName = (product) => product.category?.name || product.category_name || '';
 const getSupplierName = (product) => product.supplier?.name || product.supplier_name || '';
 
-function localData() {
+function savedSupabaseConfig() {
   try {
-    const saved = JSON.parse(localStorage.getItem('pancingku-inventory') || '{}');
-    return {
-      products: saved.products || [],
-      movements: saved.movements || [],
-      categories: saved.categories || [],
-      suppliers: saved.suppliers || [],
-    };
+    const config = JSON.parse(localStorage.getItem(SUPABASE_CONFIG_KEY) || 'null');
+    return config?.url && config?.publishableKey ? config : null;
   } catch {
-    return { products: [], movements: [], categories: [], suppliers: [] };
+    localStorage.removeItem(SUPABASE_CONFIG_KEY);
+    return null;
   }
 }
 
-function saveLocal() {
-  localStorage.setItem('pancingku-inventory', JSON.stringify({
-    products: state.products,
-    movements: state.movements,
-    categories: state.categories,
-    suppliers: state.suppliers,
-  }));
+function populateSupabaseConfig() {
+  const config = savedSupabaseConfig() || state.supabase || DEFAULT_SUPABASE;
+  byId('supabase-url').value = config.url || '';
+  byId('supabase-key').value = config.publishableKey || '';
+}
+
+function saveSupabaseConfig() {
+  const url = byId('supabase-url').value.trim().replace(/\/+$/, '');
+  const publishableKey = byId('supabase-key').value.trim();
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    byId('supabase-config-message').textContent = 'URL project tidak valid.';
+    return;
+  }
+  if (parsedUrl.protocol !== 'https:' || !parsedUrl.hostname.endsWith('.supabase.co') || parsedUrl.pathname !== '/') {
+    byId('supabase-config-message').textContent = 'Masukkan URL project Supabase, misalnya https://project-id.supabase.co.';
+    return;
+  }
+  if (!publishableKey || publishableKey.toLowerCase().includes('service_role') || publishableKey.startsWith('sb_secret_')) {
+    byId('supabase-config-message').textContent = 'Gunakan publishable key atau anon public key, bukan service_role/secret.';
+    return;
+  }
+  state.supabase = { url, publishableKey };
+  localStorage.setItem(SUPABASE_CONFIG_KEY, JSON.stringify(state.supabase));
+  byId('supabase-config-message').textContent = 'Konfigurasi tersimpan di browser ini. Coba masuk kembali.';
+  byId('auth-message').textContent = '';
 }
 
 function showLogin(message = '') {
@@ -56,6 +81,24 @@ function showApp() {
   byId('app-shell').hidden = false;
 }
 
+function reportDataLoadError(error) {
+  const details = error.message || 'Permintaan data tidak berhasil.';
+  const schemaMissing = /could not find the table|relation .* does not exist|schema cache/i.test(details);
+  const message = schemaMissing
+    ? `Database belum memakai skema terbaru. Jalankan backend/schema.sql di Supabase SQL Editor. Detail: ${details}`
+    : `Login berhasil, tetapi data gagal dimuat: ${details}`;
+
+  setConnection('offline', 'Data gagal dimuat');
+  byId('data-error-message').textContent = message;
+  byId('data-error-banner').hidden = false;
+  byId('connection-state').title = message;
+  if (state.session?.access_token) {
+    showApp();
+  } else {
+    showLogin(message);
+  }
+}
+
 function clearSession() {
   state.session = null;
   localStorage.removeItem(AUTH_SESSION_KEY);
@@ -67,6 +110,9 @@ function storeSession(session) {
 }
 
 async function authRequest(path, body, accessToken = '') {
+  if (!state.supabase?.url || !state.supabase?.publishableKey) {
+    throw new Error('Konfigurasi Supabase belum tersedia. Jalankan server aplikasi terlebih dahulu.');
+  }
   const response = await fetch(`${state.supabase.url}/auth/v1/${path}`, {
     method: 'POST',
     headers: {
@@ -83,12 +129,7 @@ async function authRequest(path, body, accessToken = '') {
 
 async function refreshSession() {
   if (!state.session?.refresh_token) throw new Error('Sesi login berakhir. Silakan masuk kembali.');
-  const refreshed = await authRequest('token?grant_type=refresh_token', { refresh_token: state.session.refresh_token });
-  storeSession(refreshed);
-}
-
-function apiResult(payload, status = 200) {
-  return { ok: status >= 200 && status < 300, status, json: async () => payload };
+  storeSession(await authRequest('token?grant_type=refresh_token', { refresh_token: state.session.refresh_token }));
 }
 
 async function directSupabase(path, options = {}) {
@@ -101,7 +142,8 @@ async function directSupabase(path, options = {}) {
       ...(options.headers || {}),
     },
   });
-  const payload = await response.json().catch(() => null);
+  const text = await response.text();
+  const payload = text ? JSON.parse(text) : null;
   if (!response.ok) {
     const error = new Error(payload?.message || payload?.details || 'Permintaan ke Supabase gagal.');
     error.status = response.status;
@@ -113,104 +155,120 @@ async function directSupabase(path, options = {}) {
 async function directApiRequest(path, options = {}) {
   const url = new URL(path, 'http://pancingku.local');
   const method = options.method || 'GET';
-  if (url.pathname === '/api/status') return apiResult({ connected: true });
-  if (url.pathname === '/api/auth/config') return apiResult(state.supabase);
-  if (!state.session?.access_token) return apiResult({ message: 'Silakan login terlebih dahulu.' }, 401);
+  const body = options.body ? JSON.parse(options.body) : {};
+  const rpc = (name, args) => directSupabase(`rpc/${name}`, { method: 'POST', body: JSON.stringify(args) });
 
   if (url.pathname === '/api/dashboard' && method === 'GET') {
     const [products, movements] = await Promise.all([
-      directSupabase('products?select=id,sku,name,unit,current_stock,min_stock,cost_price,selling_price,category:categories(name),supplier:suppliers(name)&order=current_stock.asc'),
-      directSupabase('stock_movements?select=id,movement_type,quantity,note,created_at,product:products(name,sku)&order=created_at.desc,id.desc&limit=8'),
+      directSupabase('products?select=id,sku,name,unit,current_stock,min_stock,supplier_id,category:categories(name),supplier:suppliers(name)&order=current_stock.asc'),
+      directSupabase('stock_movements?select=id,product_id,movement_type,quantity,stock_before,stock_after,reference,note,recorded_by,created_at,product:products(name,sku,unit),return_info:returns!stock_movements_return_id_fkey(stock_disposition)&order=created_at.desc,id.desc&limit=8'),
     ]);
-    return apiResult({
-      products,
-      movements,
-      stats: {
-        productCount: products.length,
-        categoryCount: new Set(products.map((product) => product.category?.name).filter(Boolean)).size,
-        totalUnits: products.reduce((sum, product) => sum + Number(product.current_stock), 0),
-        lowStockCount: products.filter((product) => product.current_stock <= product.min_stock).length,
-        inventoryValue: products.reduce((sum, product) => sum + product.current_stock * Number(product.cost_price), 0),
-      },
-    });
+    return { products, movements };
   }
-
   if (url.pathname === '/api/products' && method === 'GET') {
     const search = url.searchParams.get('search');
     const filter = search ? `&or=(name.ilike.*${encodeURIComponent(search)}*,sku.ilike.*${encodeURIComponent(search)}*)` : '';
-    return apiResult(await directSupabase(`products?select=*,category:categories(id,name),supplier:suppliers(id,name)&order=name.asc${filter}`));
+    return directSupabase(`products?select=*,category:categories(id,name),supplier:suppliers(id,name)&order=name.asc${filter}`);
   }
-  if (url.pathname === '/api/products' && method === 'POST') {
-    return apiResult(await directSupabase('rpc/create_product', { method: 'POST', body: JSON.stringify({ product_data: JSON.parse(options.body) }) }), 201);
+  if (url.pathname === '/api/stock-report' && method === 'GET') {
+    return directSupabase('stock_report?select=sku,name,unit,current_stock,min_stock&order=sku.asc');
   }
+  if (url.pathname === '/api/products' && method === 'POST') return rpc('create_product', { product_data: body });
 
   const productMatch = url.pathname.match(/^\/api\/products\/([0-9a-f-]+)$/i);
   if (productMatch && method === 'PATCH') {
-    return apiResult(await directSupabase('rpc/update_product', {
-      method: 'POST', body: JSON.stringify({ product_id: productMatch[1], product_data: JSON.parse(options.body) }),
-    }));
+    return rpc('update_product', { product_id: productMatch[1], product_data: body });
   }
-  if (productMatch && method === 'DELETE') {
-    return apiResult(await directSupabase('rpc/delete_product', {
-      method: 'POST', body: JSON.stringify({ product_id: productMatch[1] }),
-    }));
-  }
+  if (productMatch && method === 'DELETE') return rpc('delete_product', { product_id: productMatch[1] });
 
   if (url.pathname === '/api/movements' && method === 'GET') {
-    return apiResult(await directSupabase('stock_movements?select=*,product:products(id,name,sku,unit)&order=created_at.desc,id.desc&limit=100'));
+    return directSupabase('stock_movements?select=*,product:products(id,name,sku,unit),return_info:returns!stock_movements_return_id_fkey(stock_disposition)&order=created_at.desc,id.desc&limit=500');
   }
   if (url.pathname === '/api/movements' && method === 'POST') {
-    return apiResult(await directSupabase('rpc/record_stock_movement', {
-      method: 'POST', body: JSON.stringify({ movement_data: JSON.parse(options.body) }),
-    }), 201);
+    return rpc('record_inventory_document', { movement_data: body });
   }
-  const movementMatch = url.pathname.match(/^\/api\/movements\/([0-9a-f-]+)$/i);
-  if (movementMatch && method === 'PATCH') {
-    return apiResult(await directSupabase('rpc/update_stock_movement', {
-      method: 'POST', body: JSON.stringify({ movement_id: movementMatch[1], movement_data: JSON.parse(options.body) }),
-    }));
+  if (url.pathname === '/api/goods-receipts' && method === 'GET') {
+    return directSupabase('goods_receipts?select=id,doc_no,receipt_date,product_id,quantity&order=created_at.desc&limit=500');
   }
-  if (movementMatch && method === 'DELETE') {
-    return apiResult(await directSupabase('rpc/delete_stock_movement', {
-      method: 'POST', body: JSON.stringify({ movement_id: movementMatch[1] }),
-    }));
+  if (url.pathname === '/api/goods-issues' && method === 'GET') {
+    return directSupabase('goods_issues?select=id,doc_no,issue_date,product_id,quantity&order=created_at.desc&limit=500');
+  }
+  if (url.pathname === '/api/returns' && method === 'GET') {
+    return directSupabase('returns?select=id,receipt_id,issue_id,quantity,return_type,stock_disposition&order=created_at.desc&limit=1000');
+  }
+  if (url.pathname === '/api/opnames' && method === 'GET') {
+    return directSupabase('stock_opnames?select=*,product:products(id,name,sku,unit),counter:profiles!stock_opnames_counted_by_fkey(full_name),recorder:profiles!stock_opnames_recorded_by_fkey(full_name),checker:profiles!stock_opnames_checked_by_fkey(full_name)&order=created_at.desc,id.desc&limit=500');
+  }
+  if (url.pathname === '/api/opnames' && method === 'POST') {
+    return rpc('record_stock_opname', { opname_data: body });
+  }
+  const opnameActionMatch = url.pathname.match(/^\/api\/opnames\/([0-9a-f-]{36})\/(approve|reject)$/i);
+  if (opnameActionMatch && method === 'POST') {
+    const [, opnameId, action] = opnameActionMatch;
+    return action.toLowerCase() === 'approve'
+      ? rpc('approve_stock_opname', { opname_id: opnameId })
+      : rpc('reject_stock_opname', { opname_id: opnameId, rejection_reason: body.rejection_reason });
+  }
+  if (url.pathname === '/api/profiles' && method === 'GET') {
+    return directSupabase('profiles?select=id,full_name,role&order=full_name.asc');
+  }
+  if (url.pathname === '/api/stock-card' && method === 'GET') {
+    const productId = url.searchParams.get('product_id');
+    if (!productId || !/^[0-9a-f-]{36}$/i.test(productId)) throw new Error('Pilih barang yang valid untuk melihat kartu gudang.');
+    return directSupabase(`stock_movements?select=*,opname:stock_opnames(counted_by,system_stock,physical_stock,difference),return_info:returns!stock_movements_return_id_fkey(stock_disposition)&product_id=eq.${encodeURIComponent(productId)}&order=created_at.asc,id.asc`);
   }
 
   const masterMatch = url.pathname.match(/^\/api\/(categories|suppliers)(?:\/([0-9a-f-]+))?$/i);
   if (masterMatch) {
     const [, table, id] = masterMatch;
-    if (!id && method === 'GET') return apiResult(await directSupabase(`${table}?select=*&order=name.asc`));
+    if (!id && method === 'GET') return directSupabase(`${table}?select=*&order=name.asc`);
     if (!id && method === 'POST') {
-      const rows = await directSupabase(table, { method: 'POST', headers: { Prefer: 'return=representation' }, body: options.body });
-      return apiResult(rows[0], 201);
+      const rows = await directSupabase(table, {
+        method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify(body),
+      });
+      return rows[0];
     }
     if (id && method === 'PATCH') {
-      const rows = await directSupabase(`${table}?id=eq.${id}`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: options.body });
-      return rows.length ? apiResult(rows[0]) : apiResult({ message: 'Data master tidak ditemukan.' }, 404);
+      const rows = await directSupabase(`${table}?id=eq.${id}`, {
+        method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(body),
+      });
+      if (!rows.length) throw new Error('Data tidak ditemukan.');
+      return rows[0];
     }
     if (id && method === 'DELETE') {
       await directSupabase(`${table}?id=eq.${id}`, { method: 'DELETE' });
-      return apiResult({ ok: true });
+      return { ok: true };
     }
   }
-
-  return apiResult({ message: 'Rute tidak ditemukan.' }, 404);
+  throw new Error('Rute tidak ditemukan.');
 }
 
 async function request(path, options = {}, retryAuth = true) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (state.session?.access_token) headers.Authorization = `Bearer ${state.session.access_token}`;
-  const response = state.apiMode === 'direct'
-    ? await directApiRequest(path, { ...options, headers }).catch((error) => apiResult({ message: error.message }, error.status || 500))
-    : await fetch(path, { ...options, headers });
-  const payload = await response.json().catch(() => ({}));
+  if (state.supabase?.publishableKey) headers['x-supabase-publishable-key'] = state.supabase.publishableKey;
+  let response;
+  let payload;
+  if (state.apiMode === 'direct') {
+    try {
+      payload = await directApiRequest(path, { ...options, headers });
+      response = { ok: true, status: 200 };
+    } catch (error) {
+      response = { ok: false, status: error.status || 500 };
+      payload = { message: error.message };
+    }
+  } else {
+    response = await fetch(path, { ...options, headers });
+    payload = await response.json().catch(() => ({}));
+  }
   if (response.status === 401 && retryAuth && state.session?.refresh_token) {
     try {
       await refreshSession();
       return request(path, options, false);
-    } catch {
+    } catch (error) {
       clearSession();
       showLogin('Sesi login berakhir. Silakan masuk kembali.');
+      throw error;
     }
   }
   if (!response.ok) throw new Error(payload.message || 'Permintaan tidak berhasil.');
@@ -225,53 +283,56 @@ function setConnection(kind, text) {
 }
 
 async function loadData() {
-  const status = await request('/api/status');
-  if (!status.connected) {
-    enterLocalMode();
-    return;
-  }
-
-  const [dashboard, categories, suppliers, movements] = await Promise.all([
+  const [dashboard, stockReport, categories, suppliers, profiles, movements, opnames, receipts, issues, returns] = await Promise.all([
     request('/api/dashboard'),
+    request('/api/stock-report'),
     request('/api/categories'),
     request('/api/suppliers'),
+    request('/api/profiles'),
     request('/api/movements'),
+    request('/api/opnames'),
+    request('/api/goods-receipts'),
+    request('/api/goods-issues'),
+    request('/api/returns'),
   ]);
-  state.remote = true;
   state.products = dashboard.products || [];
+  state.stockReport = stockReport || [];
   state.movements = movements || [];
-  state.categories = categories;
-  state.suppliers = suppliers;
-  setConnection('online', 'Supabase terhubung');
+  state.opnames = opnames || [];
+  state.receipts = receipts || [];
+  state.issues = issues || [];
+  state.returns = returns || [];
+  state.categories = categories || [];
+  state.suppliers = suppliers || [];
+  state.profiles = profiles || [];
+  byId('data-error-banner').hidden = true;
+  byId('data-error-message').textContent = '';
+  setConnection('online', 'Sistem persediaan terhubung');
   render();
 }
 
-function enterLocalMode() {
-  const saved = localData();
-  state.remote = false;
-  state.products = saved.products;
-  state.movements = saved.movements;
-  state.categories = saved.categories.length ? saved.categories : collectMasters(state.products, 'category');
-  state.suppliers = saved.suppliers.length ? saved.suppliers : collectMasters(state.products, 'supplier');
-  setConnection('local', 'Mode lokal · belum tersambung Supabase');
-  showApp();
-  render();
-}
-
-async function initializeAuth() {
-  state.session = null;
-  if (window.location.protocol === 'file:') {
-    state.supabase = DEFAULT_SUPABASE;
+async function initialize() {
+  const savedConfig = savedSupabaseConfig();
+  const isGitHubPages = window.location.hostname.endsWith('.github.io');
+  if (window.location.protocol === 'file:' || isGitHubPages) {
+    state.supabase = savedConfig || DEFAULT_SUPABASE;
     state.apiMode = 'direct';
   } else {
     try {
       state.supabase = await request('/api/auth/config');
-      state.apiMode = 'backend';
-    } catch {
+      if (savedConfig) state.supabase = savedConfig;
+    } catch (error) {
+      const localDevelopmentHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+      if (!localDevelopmentHost) {
+        showLogin(`Server belum siap: ${error.message}.`);
+        setConnection('offline', 'Server tidak tersedia');
+        return;
+      }
+      state.supabase = savedConfig || DEFAULT_SUPABASE;
       state.apiMode = 'direct';
-      state.supabase = DEFAULT_SUPABASE;
     }
   }
+  populateSupabaseConfig();
 
   try {
     state.session = JSON.parse(localStorage.getItem(AUTH_SESSION_KEY) || 'null');
@@ -288,8 +349,7 @@ async function initializeAuth() {
   try {
     await loadData();
   } catch (error) {
-    clearSession();
-    showLogin(error.message || 'Sesi login tidak berlaku. Silakan masuk kembali.');
+    reportDataLoadError(error);
   }
 }
 
@@ -299,151 +359,176 @@ async function signIn(event) {
   const submit = form.querySelector('[type="submit"]');
   submit.disabled = true;
   byId('auth-message').textContent = 'Memeriksa akun...';
+  let session;
   try {
-    const session = await authRequest('token?grant_type=password', {
+    session = await authRequest('token?grant_type=password', {
       email: form.elements.email.value.trim(),
       password: form.elements.password.value,
     });
-    storeSession(session);
-    byId('user-email').textContent = session.user?.email || '';
-    showApp();
+  } catch (error) {
+    const message = error.message.toLowerCase();
+    byId('auth-message').textContent = message.includes('invalid login credentials')
+      ? 'Email atau kata sandi tidak sesuai. Pastikan akun sudah dibuat dan email dikonfirmasi.'
+      : message.includes('email not confirmed')
+        ? 'Email belum dikonfirmasi pada Supabase Authentication.'
+        : message.includes('invalid api key')
+          ? 'Supabase menolak API key. Buka Pengaturan koneksi Supabase, lalu masukkan publishable/anon key yang aktif dari project yang sama.'
+          : error.message;
+    showLogin(byId('auth-message').textContent);
+    submit.disabled = false;
+    return;
+  }
+
+  storeSession(session);
+  byId('user-email').textContent = session.user?.email || '';
+  showApp();
+  try {
     await loadData();
     form.reset();
+    byId('auth-message').textContent = '';
   } catch (error) {
-    clearSession();
-    const message = error.message.toLowerCase();
-    showLogin(message.includes('invalid login credentials')
-      ? 'Supabase menolak login. Pastikan email terdaftar di project ini dan status Email Confirmed aktif. Error ini juga bisa berarti password tidak cocok.'
-      : message.includes('email not confirmed')
-        ? 'Email belum dikonfirmasi. Buka tautan konfirmasi dari email Supabase atau aktifkan Email Confirmed di Authentication > Users.'
-        : error.message);
+    reportDataLoadError(error);
   } finally {
     submit.disabled = false;
   }
 }
 
 async function signOut() {
-  if (state.session?.access_token && state.supabase) {
+  if (state.session?.access_token) {
     try {
       await authRequest('logout', {}, state.session.access_token);
-    } catch {
-      // Clear the local session even if the network is unavailable.
+    } catch (error) {
+      console.warn('Sesi tidak dapat ditutup pada server:', error.message);
     }
   }
   clearSession();
-  state.remote = false;
   byId('login-form').reset();
   showLogin();
-}
-
-function collectMasters(products, kind) {
-  const getName = kind === 'category' ? getCategoryName : getSupplierName;
-  const names = [...new Set(products.map(getName).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'id'));
-  return names.map((name) => ({ id: name, name }));
-}
-
-function ensureLocalMaster(table, name) {
-  const value = name.trim();
-  if (!value) return;
-  const list = table === 'categories' ? state.categories : state.suppliers;
-  if (!list.some((item) => item.name.toLocaleLowerCase('id') === value.toLocaleLowerCase('id'))) {
-    list.push({ id: crypto.randomUUID(), name: value });
-  }
 }
 
 function getStats() {
   return {
     productCount: state.products.length,
-    categoryCount: state.categories.length,
     totalUnits: state.products.reduce((total, product) => total + Number(product.current_stock || 0), 0),
     lowStockCount: state.products.filter((product) => Number(product.current_stock) <= Number(product.min_stock)).length,
-    inventoryValue: state.products.reduce((total, product) => total + Number(product.current_stock || 0) * Number(product.cost_price || 0), 0),
+    categoryCount: state.categories.length,
   };
 }
 
 function render() {
+  state.currentProfile = state.profiles.find((profile) => profile.id === state.session?.user?.id) || null;
+  const isOwner = state.currentProfile?.role === 'owner';
+  document.querySelectorAll('[data-owner-only]').forEach((element) => {
+    element.hidden = !isOwner;
+  });
   renderStats();
   renderLowStock();
   renderRecentMovements();
   renderProducts();
+  renderStockReport();
   renderMovements();
+  renderOpnames();
   renderMasters();
   updateProductOptions();
+  updateOpnamePeopleOptions();
+  updateMovementFields();
+  updateStockCardOptions();
   byId('product-count').textContent = number.format(state.products.length);
+  updateOpnameSystemStock();
+  if (byId('stock-card-product').value) loadStockCard(byId('stock-card-product').value);
 }
 
 function renderStats() {
   const stats = getStats();
   byId('stat-products').textContent = number.format(stats.productCount);
-  byId('stat-categories').textContent = number.format(stats.categoryCount);
   byId('stat-units').textContent = number.format(stats.totalUnits);
   byId('stat-low').textContent = number.format(stats.lowStockCount);
-  byId('stat-value').textContent = money.format(stats.inventoryValue);
+  byId('stat-categories').textContent = number.format(stats.categoryCount);
 }
 
 function renderLowStock() {
-  const sorted = [...state.products].sort((a, b) => Number(a.current_stock) - Number(b.current_stock)).slice(0, 4);
-  const list = byId('low-stock-list');
-  if (!sorted.length) {
-    list.innerHTML = '<div class="quiet-state"><span>▤</span>Belum ada produk. Tambahkan produk pertama toko Anda.</div>';
-    return;
-  }
-  list.innerHTML = sorted.map((product) => `
-    <div class="stock-row"><div><div class="stock-name">${escapeHtml(product.name)}</div><div class="stock-sku">${escapeHtml(product.sku)}</div></div>
-    <div class="stock-amount ${Number(product.current_stock) <= Number(product.min_stock) ? 'low' : ''}">${number.format(product.current_stock)} ${escapeHtml(product.unit || 'pcs')}</div></div>`).join('');
-
-  const restock = state.products.filter((product) => Number(product.current_stock) <= Number(product.min_stock));
-  byId('restock-count').textContent = `${restock.length} item`;
-  byId('restock-list').innerHTML = restock.length
-    ? restock.slice(0, 5).map((product) => `<div class="restock-item"><i class="restock-dot"></i><span>${escapeHtml(product.name)}</span><strong>${number.format(product.current_stock)} ${escapeHtml(product.unit || 'pcs')}</strong></div>`).join('')
-    : '<div class="quiet-state"><span class="check">✓</span>Semua stok berada di atas batas minimum.</div>';
+  const lowStock = state.products
+    .filter((product) => Number(product.current_stock) <= Number(product.min_stock))
+    .sort((a, b) => Number(a.current_stock) - Number(b.current_stock));
+  byId('low-stock-list').innerHTML = lowStock.length
+    ? lowStock.map((product) => `<div class="stock-row"><div><strong>${escapeHtml(product.name)}</strong><small>${escapeHtml(product.sku)}</small></div><span class="stock-chip low">${number.format(product.current_stock)} ${escapeHtml(product.unit || 'pcs')}</span></div>`).join('')
+    : '<div class="quiet-state">Tidak ada barang yang berada di bawah batas minimum.</div>';
 }
 
-function movementLabel(type) {
-  return type === 'IN' ? 'Masuk' : type === 'OUT' ? 'Keluar' : 'Penyesuaian';
+function movementLabel(type, disposition) {
+  if (type === 'SALES_RETURN' && disposition === 'QUARANTINE') return 'Retur penjualan · karantina';
+  return ({
+    OPENING: 'Saldo awal',
+    PURCHASE: 'Pembelian · masuk',
+    SALE: 'Penjualan · keluar',
+    PURCHASE_RETURN: 'Retur pembelian · keluar',
+    SALES_RETURN: 'Retur penjualan · masuk',
+    ADJUSTMENT: 'Penyesuaian opname',
+  })[type] || 'Aktivitas gudang';
 }
 
-function movementClass(type) {
-  return type === 'IN' ? 'in' : type === 'OUT' ? 'out' : 'adjust';
+function movementClass(type, disposition) {
+  if (type === 'SALES_RETURN' && disposition === 'QUARANTINE') return 'adjust';
+  return ['OPENING', 'PURCHASE', 'SALES_RETURN'].includes(type) ? 'in' : ['SALE', 'PURCHASE_RETURN'].includes(type) ? 'out' : 'adjust';
 }
 
-function movementProduct(movement) {
-  return movement.product?.name || state.products.find((product) => product.id === movement.product_id)?.name || 'Produk';
+function movementDisposition(movement) {
+  return movement.return_info?.stock_disposition;
 }
 
 function formatDate(value) {
-  return new Intl.DateTimeFormat('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  }).format(new Date(value));
+}
+
+function movementProduct(movement) {
+  return movement.product?.name || state.products.find((product) => product.id === movement.product_id)?.name || 'Barang';
 }
 
 function renderRecentMovements() {
-  const list = byId('recent-movements');
   const recent = state.movements.slice(0, 5);
-  if (!recent.length) {
-    list.innerHTML = '<div class="quiet-state">↕ Belum ada aktivitas mutasi stok.</div>';
-    return;
-  }
-  list.innerHTML = recent.map((item) => `<div class="recent-row"><span class="recent-product">${escapeHtml(movementProduct(item))}</span><span class="recent-date">${escapeHtml(formatDate(item.created_at))}</span><span class="type-pill ${movementClass(item.movement_type)}">${movementLabel(item.movement_type)}</span><span class="recent-qty">${item.movement_type === 'OUT' ? '−' : '+'}${number.format(item.quantity)}</span></div>`).join('');
+  byId('recent-movements').innerHTML = recent.length
+    ? recent.map((item) => `<div class="recent-row"><span><strong>${escapeHtml(movementProduct(item))}</strong><small>${escapeHtml(formatDate(item.created_at))}</small></span><span class="type-pill ${movementClass(item.movement_type, movementDisposition(item))}">${movementLabel(item.movement_type, movementDisposition(item))}</span><strong>${number.format(item.quantity)} ${escapeHtml(item.product?.unit || '')}</strong></div>`).join('')
+    : '<div class="quiet-state">Belum ada aktivitas persediaan.</div>';
 }
 
 function renderProducts() {
   const query = byId('product-search').value.trim().toLocaleLowerCase('id');
   const filtered = state.products.filter((product) => `${product.name} ${product.sku}`.toLocaleLowerCase('id').includes(query));
-  byId('product-results').textContent = `${filtered.length} produk`;
+  byId('product-results').textContent = `${filtered.length} barang`;
   byId('products-empty').classList.toggle('visible', state.products.length === 0);
-  byId('products-table').closest('.table-scroll').style.display = state.products.length ? '' : 'none';
+  byId('products-table').closest('.table-scroll').style.display = filtered.length ? '' : 'none';
   byId('products-table').innerHTML = filtered.map((product) => {
     const isLow = Number(product.current_stock) <= Number(product.min_stock);
     return `<tr>
-      <td><div class="product-cell"><span class="product-monogram">${escapeHtml(product.name.slice(0, 1))}</span><span class="product-primary"><strong>${escapeHtml(product.name)}</strong><small>${escapeHtml(product.sku)}</small></span></div></td>
-      <td>${escapeHtml(getCategoryName(product) || 'Tanpa kategori')}</td>
-      <td><span class="stock-chip ${isLow ? 'low' : ''}"><i></i>${number.format(product.current_stock)} ${escapeHtml(product.unit || 'pcs')}</span></td>
-      <td>${money.format(product.cost_price || 0)}</td><td>${money.format(product.selling_price || 0)}</td>
-      <td><span class="row-actions"><button class="row-action" data-edit-product="${escapeHtml(product.id)}" aria-label="Edit ${escapeHtml(product.name)}" title="Edit produk">✎</button><button class="row-action danger" data-delete-product="${escapeHtml(product.id)}" aria-label="Hapus ${escapeHtml(product.name)}" title="Hapus produk">×</button></span></td>
+      <td>${escapeHtml(product.sku)}</td>
+      <td><strong>${escapeHtml(product.name)}</strong><small class="cell-subtitle">${escapeHtml(getSupplierName(product))}</small></td>
+      <td>${escapeHtml(getCategoryName(product) || '—')}</td>
+      <td><span class="stock-chip ${isLow ? 'low' : ''}">${number.format(product.current_stock)} ${escapeHtml(product.unit || 'pcs')}</span></td>
+      <td>${number.format(product.min_stock)} ${escapeHtml(product.unit || 'pcs')}</td>
+      <td>${state.currentProfile?.role === 'owner' ? `<span class="row-actions"><button class="row-action" data-edit-product="${escapeHtml(product.id)}" aria-label="Edit ${escapeHtml(product.name)}" title="Edit barang">Edit</button><button class="row-action danger" data-delete-product="${escapeHtml(product.id)}" aria-label="Hapus ${escapeHtml(product.name)}" title="Hapus barang">Hapus</button></span>` : '—'}</td>
     </tr>`;
   }).join('');
   if (state.products.length && !filtered.length) {
-    byId('products-table').innerHTML = '<tr><td colspan="6" class="table-no-results">Tidak ada produk yang cocok dengan pencarian.</td></tr>';
+    byId('products-table').innerHTML = '<tr><td colspan="6" class="table-no-results">Tidak ada barang yang cocok dengan pencarian.</td></tr>';
+    byId('products-table').closest('.table-scroll').style.display = '';
   }
+}
+
+function renderStockReport() {
+  const rows = byId('stock-report-table');
+  const hasProducts = state.stockReport.length > 0;
+  byId('stock-report-results').textContent = `${number.format(state.stockReport.length)} barang`;
+  byId('stock-report-empty').classList.toggle('visible', !hasProducts);
+  rows.closest('.table-scroll').style.display = hasProducts ? '' : 'none';
+  rows.innerHTML = state.stockReport.map((product) => `<tr>
+    <td>${escapeHtml(product.sku)}</td>
+    <td><strong>${escapeHtml(product.name)}</strong></td>
+    <td>${escapeHtml(product.unit || 'pcs')}</td>
+    <td>${number.format(product.current_stock)}</td>
+    <td>${number.format(product.min_stock)}</td>
+  </tr>`).join('');
 }
 
 function renderMovements() {
@@ -451,45 +536,200 @@ function renderMovements() {
   byId('movement-results').textContent = `${state.movements.length} aktivitas`;
   byId('movements-empty').classList.toggle('visible', state.movements.length === 0);
   rows.closest('.table-scroll').style.display = state.movements.length ? '' : 'none';
-  rows.innerHTML = state.movements.map((item) => {
-    const isLatest = state.movements.find((candidate) => candidate.product_id === item.product_id)?.id === item.id;
-    const disabled = isLatest ? '' : 'disabled';
-    const actionHint = isLatest ? 'Edit atau hapus mutasi' : 'Hanya mutasi terbaru produk yang dapat diubah';
+  rows.innerHTML = state.movements.map((item) => `<tr>
+    <td>${escapeHtml(formatDate(item.created_at))}</td>
+    <td><strong>${escapeHtml(movementProduct(item))}</strong><small class="cell-subtitle">${escapeHtml(item.product?.sku || '')}</small></td>
+    <td><span class="type-pill ${movementClass(item.movement_type, movementDisposition(item))}">${movementLabel(item.movement_type, movementDisposition(item))}</span></td>
+    <td>${number.format(item.quantity)} ${escapeHtml(item.product?.unit || '')}</td>
+    <td>${number.format(item.stock_before)} → ${number.format(item.stock_after)}</td>
+    <td>${escapeHtml([item.reference, item.note].filter(Boolean).join(' · ') || '—')}</td>
+    <td>${escapeHtml(item.recorded_by || '—')}</td>
+  </tr>`).join('');
+}
+
+function formatDifference(value) {
+  const difference = Number(value);
+  return `${difference > 0 ? '+' : ''}${number.format(difference)}`;
+}
+
+function renderOpnames() {
+  byId('opname-results').textContent = `${state.opnames.length} opname`;
+  byId('opnames-empty').classList.toggle('visible', state.opnames.length === 0);
+  const rows = byId('opnames-table');
+  rows.closest('.table-scroll').style.display = state.opnames.length ? '' : 'none';
+  rows.innerHTML = state.opnames.map((opname) => {
+    const canReview = opname.status === 'PENDING_APPROVAL' && state.session?.user?.id !== opname.recorded_by;
+    const actions = canReview
+      ? `<span class="row-actions"><button class="row-action" data-approve-opname="${escapeHtml(opname.id)}">Setujui</button><button class="row-action danger" data-reject-opname="${escapeHtml(opname.id)}">Tolak</button></span>`
+      : '—';
+    const note = [opname.note, opname.approval_note].filter(Boolean).join(' · ');
     return `<tr>
-    <td>${escapeHtml(formatDate(item.created_at))}</td><td>${escapeHtml(movementProduct(item))}</td>
-    <td><span class="type-pill ${movementClass(item.movement_type)}">${movementLabel(item.movement_type)}</span></td>
-    <td>${number.format(item.quantity)} ${escapeHtml(item.product?.unit || state.products.find((product) => product.id === item.product_id)?.unit || 'unit')}</td>
-    <td>${number.format(item.stock_after)}</td><td>${escapeHtml(item.note || '—')}</td>
-    <td><span class="row-actions"><button class="row-action" data-edit-movement="${escapeHtml(item.id)}" aria-label="Edit mutasi" title="${actionHint}" ${disabled}>✎</button><button class="row-action danger" data-delete-movement="${escapeHtml(item.id)}" aria-label="Hapus mutasi" title="${actionHint}" ${disabled}>×</button></span></td>
+    <td>${escapeHtml(formatDate(opname.created_at))}</td>
+    <td><strong>${escapeHtml(opname.product?.name || 'Barang')}</strong><small class="cell-subtitle">${escapeHtml(opname.product?.sku || '')}</small></td>
+    <td>${number.format(opname.system_stock)}</td>
+    <td>${number.format(opname.physical_stock)}</td>
+    <td><strong class="${Number(opname.difference) === 0 ? '' : Number(opname.difference) > 0 ? 'positive' : 'negative'}">${formatDifference(opname.difference)}</strong></td>
+    <td><span class="type-pill ${opname.status === 'APPROVED' ? 'in' : opname.status === 'REJECTED' ? 'out' : 'adjust'}">${escapeHtml(opnameStatusLabel(opname.status))}</span></td>
+    <td>${escapeHtml(opname.counter?.full_name || opname.counted_by_legacy || '—')}</td>
+    <td>${escapeHtml(opname.recorder?.full_name || opname.recorded_by_legacy || '—')}</td>
+    <td>${escapeHtml(opname.checker?.full_name || '—')}</td>
+    <td>${escapeHtml(note || '—')}</td>
+    <td>${actions}</td>
   </tr>`;
   }).join('');
 }
 
+function opnameStatusLabel(status) {
+  return ({
+    DRAFT: 'Draft',
+    IN_PROGRESS: 'Sedang dihitung',
+    PENDING_APPROVAL: 'Menunggu persetujuan',
+    APPROVED: 'Disetujui',
+    REJECTED: 'Ditolak',
+  })[status] || '—';
+}
+
 function renderMasters() {
-  byId('category-total').textContent = number.format(state.categories.length);
-  byId('supplier-total').textContent = number.format(state.suppliers.length);
-  byId('categories-list').innerHTML = state.categories.length
-    ? state.categories.map((item) => `<div class="master-item"><span>${escapeHtml(item.name)}<small>${state.products.filter((product) => getCategoryName(product) === item.name).length} produk</small></span><span class="row-actions"><button class="row-action" data-edit-master="categories" data-master-id="${escapeHtml(item.id)}" aria-label="Edit kategori ${escapeHtml(item.name)}" title="Edit kategori">✎</button><button class="row-action danger" data-delete-master="categories" data-master-id="${escapeHtml(item.id)}" aria-label="Hapus kategori ${escapeHtml(item.name)}" title="Hapus kategori">×</button></span></div>`).join('')
-    : '<div class="master-empty">Kategori akan muncul di sini.</div>';
-  byId('suppliers-list').innerHTML = state.suppliers.length
-    ? state.suppliers.map((item) => `<div class="master-item"><span>${escapeHtml(item.name)}<small>${state.products.filter((product) => getSupplierName(product) === item.name).length} produk</small></span><span class="row-actions"><button class="row-action" data-edit-master="suppliers" data-master-id="${escapeHtml(item.id)}" aria-label="Edit pemasok ${escapeHtml(item.name)}" title="Edit pemasok">✎</button><button class="row-action danger" data-delete-master="suppliers" data-master-id="${escapeHtml(item.id)}" aria-label="Hapus pemasok ${escapeHtml(item.name)}" title="Hapus pemasok">×</button></span></div>`).join('')
-    : '<div class="master-empty">Pemasok akan muncul di sini.</div>';
+  const isOwner = state.currentProfile?.role === 'owner';
+  const renderList = (items, table) => items.length
+    ? items.map((item) => `<div class="master-item"><strong>${escapeHtml(item.name)}</strong>${isOwner ? `<span class="row-actions"><button class="row-action" data-edit-master="${table}" data-master-id="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}">Edit</button><button class="row-action danger" data-delete-master="${table}" data-master-id="${escapeHtml(item.id)}" aria-label="Hapus ${escapeHtml(item.name)}">Hapus</button></span>` : ''}</div>`).join('')
+    : '<div class="quiet-state">Belum ada data.</div>';
+  byId('categories-list').innerHTML = renderList(state.categories, 'categories');
+  byId('suppliers-list').innerHTML = renderList(state.suppliers, 'suppliers');
   byId('category-options').innerHTML = state.categories.map((item) => `<option value="${escapeHtml(item.name)}"></option>`).join('');
   byId('supplier-options').innerHTML = state.suppliers.map((item) => `<option value="${escapeHtml(item.name)}"></option>`).join('');
 }
 
 function updateProductOptions() {
-  const select = byId('movement-form').elements.product_id;
+  const options = '<option value="">Pilih barang</option>' + state.products.map((product) =>
+    `<option value="${escapeHtml(product.id)}">${escapeHtml(product.sku)} · ${escapeHtml(product.name)} (stok ${number.format(product.current_stock)})</option>`
+  ).join('');
+  for (const select of [byId('movement-form').elements.product_id, byId('opname-form').elements.product_id]) {
+    const selected = select.value;
+    select.innerHTML = options;
+    if (state.products.some((product) => product.id === selected)) select.value = selected;
+  }
+  const supplierSelect = byId('movement-form').elements.supplier_id;
+  const selectedSupplier = supplierSelect.value;
+  supplierSelect.innerHTML = '<option value="">Pilih pemasok</option>' + state.suppliers.map((supplier) =>
+    `<option value="${escapeHtml(supplier.id)}">${escapeHtml(supplier.name)}</option>`
+  ).join('');
+  if (state.suppliers.some((supplier) => supplier.id === selectedSupplier)) supplierSelect.value = selectedSupplier;
+}
+
+function updateOpnamePeopleOptions() {
+  const select = byId('opname-form').elements.counted_by;
   const selected = select.value;
-  select.innerHTML = '<option value="">Pilih produk</option>' + state.products.map((product) => `<option value="${escapeHtml(product.id)}">${escapeHtml(product.name)} · stok ${number.format(product.current_stock)}</option>`).join('');
+  select.innerHTML = '<option value="">Pilih petugas penghitung</option>' + state.profiles.map((profile) =>
+    `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.full_name || 'Pengguna')}</option>`
+  ).join('');
+  if (state.profiles.some((profile) => profile.id === selected)) select.value = selected;
+}
+
+function updateMovementFields() {
+  const form = byId('movement-form');
+  const kind = form.elements.movement_type.value;
+  const isPurchase = kind === 'PURCHASE';
+  const sourceKind = kind === 'PURCHASE_RETURN' ? 'receipt' : kind === 'SALES_RETURN' ? 'issue' : '';
+  const supplierField = byId('movement-supplier-field');
+  const sourceField = byId('movement-source-field');
+  const dispositionField = byId('movement-disposition-field');
+  const supplierSelect = form.elements.supplier_id;
+  const sourceSelect = form.elements.source_document_id;
+  supplierField.hidden = !isPurchase;
+  supplierSelect.required = isPurchase;
+  sourceField.hidden = !sourceKind;
+  sourceSelect.required = Boolean(sourceKind);
+  const needsDisposition = kind === 'SALES_RETURN';
+  dispositionField.hidden = !needsDisposition;
+  form.elements.stock_disposition.required = needsDisposition;
+  if (!needsDisposition) form.elements.stock_disposition.value = '';
+  const productId = form.elements.product_id.value;
+  const product = state.products.find((item) => item.id === productId);
+  const availableDocuments = sourceKind === 'receipt' ? state.receipts : state.issues;
+  const sourceIdField = sourceKind === 'receipt' ? 'receipt_id' : 'issue_id';
+  const returnedQuantities = new Map();
+  for (const returned of state.returns) {
+    const sourceId = returned[sourceIdField];
+    if (sourceId) returnedQuantities.set(sourceId, (returnedQuantities.get(sourceId) || 0) + Number(returned.quantity));
+  }
+  const previous = sourceSelect.value;
+  sourceSelect.innerHTML = '<option value="">Pilih dokumen asal</option>' + availableDocuments
+    .filter((document) => !productId || document.product_id === productId)
+    .map((document) => {
+      const remaining = Number(document.quantity) - (returnedQuantities.get(document.id) || 0);
+      return { document, remaining };
+    })
+    .filter(({ remaining }) => remaining > 0)
+    .map(({ document, remaining }) => `<option value="${escapeHtml(document.id)}" data-remaining="${remaining}">${escapeHtml(document.doc_no)} · sisa ${number.format(remaining)} ${escapeHtml(product?.unit || 'unit')}</option>`)
+    .join('');
+  if ([...sourceSelect.options].some((option) => option.value === previous)) sourceSelect.value = previous;
+  const selectedSource = sourceSelect.selectedOptions[0];
+  form.elements.quantity.max = selectedSource?.dataset.remaining || '';
+}
+
+function updateOpnameSystemStock() {
+  const product = state.products.find((item) => item.id === byId('opname-form').elements.product_id.value);
+  byId('opname-system-stock').textContent = product
+    ? `${number.format(product.current_stock)} ${product.unit || 'pcs'}`
+    : 'Pilih barang';
+}
+
+function updateStockCardOptions() {
+  const select = byId('stock-card-product');
+  const selected = select.value;
+  select.innerHTML = '<option value="">Pilih barang untuk melihat kartu</option>' + state.products.map((product) =>
+    `<option value="${escapeHtml(product.id)}">${escapeHtml(product.sku)} · ${escapeHtml(product.name)}</option>`,
+  ).join('');
   if (state.products.some((product) => product.id === selected)) select.value = selected;
+}
+
+async function loadStockCard(productId) {
+  const product = state.products.find((item) => item.id === productId);
+  const empty = byId('stock-card-empty');
+  const rows = byId('stock-card-table');
+  if (!product) {
+    rows.innerHTML = '';
+    byId('stock-card-results').textContent = '0 catatan';
+    byId('stock-card-summary').hidden = true;
+    empty.innerHTML = '<strong>Pilih barang untuk membuat kartu gudang</strong><p>Kartu menampilkan saldo berjalan, mutasi, dan penyesuaian stok opname.</p>';
+    empty.classList.add('visible');
+    return;
+  }
+  try {
+    const movements = await request(`/api/stock-card?product_id=${encodeURIComponent(productId)}`);
+    if (byId('stock-card-product').value !== productId) return;
+    byId('stock-card-results').textContent = `${movements.length} catatan`;
+    byId('stock-card-summary').innerHTML = `<span><small>Kode barang</small><strong>${escapeHtml(product.sku)}</strong></span><span><small>Nama barang</small><strong>${escapeHtml(product.name)}</strong></span><span><small>Saldo terkini</small><strong>${number.format(product.current_stock)} ${escapeHtml(product.unit || 'pcs')}</strong></span>`;
+    byId('stock-card-summary').hidden = false;
+    empty.classList.toggle('visible', movements.length === 0);
+    empty.innerHTML = '<strong>Belum ada pergerakan untuk barang ini</strong><p>Aktivitas gudang dan stok opname akan tampil di kartu ini.</p>';
+    rows.innerHTML = movements.map((movement) => {
+      const delta = Number(movement.stock_after) - Number(movement.stock_before);
+      const incoming = delta > 0 ? delta : '';
+      const outgoing = delta < 0 ? Math.abs(delta) : '';
+      return `<tr>
+        <td>${escapeHtml(formatDate(movement.created_at))}</td>
+        <td><span class="type-pill ${movementClass(movement.movement_type, movementDisposition(movement))}">${movementLabel(movement.movement_type, movementDisposition(movement))}</span></td>
+        <td>${escapeHtml([movement.reference, movement.note].filter(Boolean).join(' · ') || '—')}</td>
+        <td>${incoming === '' ? '—' : number.format(incoming)}</td><td>${outgoing === '' ? '—' : number.format(outgoing)}</td>
+        <td><strong>${number.format(movement.stock_after)} ${escapeHtml(product.unit || 'pcs')}</strong></td>
+        <td>${escapeHtml(movement.recorded_by || '—')}</td>
+      </tr>`;
+    }).join('');
+  } catch (error) {
+    showToast(`Kartu gudang gagal dimuat: ${error.message}`, true);
+  }
 }
 
 function setView(view) {
   state.view = view;
   document.querySelectorAll('.view').forEach((section) => section.classList.toggle('active', section.id === `view-${view}`));
   document.querySelectorAll('.nav-link').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
-  const labels = { dashboard: 'Ringkasan', products: 'Produk', movements: 'Mutasi stok', masters: 'Data master' };
+  const labels = {
+    dashboard: 'Ringkasan', products: 'Data barang', 'stock-report': 'Laporan stok', movements: 'Aktivitas gudang',
+    opnames: 'Stok opname', 'stock-card': 'Kartu gudang', masters: 'Kategori & pemasok',
+  };
   byId('breadcrumb-title').textContent = labels[view];
   byId('sidebar').classList.remove('open');
 }
@@ -501,7 +741,7 @@ function showToast(message, error = false) {
   toast.classList.toggle('error', error);
   toast.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList.remove('show'), 3200);
+  toastTimer = setTimeout(() => toast.classList.remove('show'), 3500);
 }
 
 function openProductEditor(id) {
@@ -515,34 +755,10 @@ function openProductEditor(id) {
   form.elements.category_name.value = getCategoryName(product);
   form.elements.supplier_name.value = getSupplierName(product);
   form.elements.unit.value = product.unit || 'pcs';
-  form.elements.initial_stock.value = product.current_stock;
   form.elements.min_stock.value = product.min_stock;
-  form.elements.cost_price.value = product.cost_price;
-  form.elements.selling_price.value = product.selling_price;
-  byId('initial-stock-field').hidden = true;
-  byId('product-dialog-title').textContent = 'Edit produk';
+  byId('product-dialog-title').textContent = 'Edit data barang';
   byId('product-submit').textContent = 'Simpan perubahan';
   byId('product-dialog').showModal();
-}
-
-function openMovementEditor(id) {
-  const movement = state.movements.find((item) => item.id === id);
-  if (!movement) return;
-  const form = byId('movement-form');
-  form.reset();
-  form.dataset.editId = id;
-  form.elements.product_id.value = movement.product_id;
-  form.elements.product_id.disabled = true;
-  form.elements.movement_type.value = movement.movement_type;
-  form.elements.quantity.value = movement.quantity;
-  form.elements.note.value = movement.note || '';
-  const isAdjust = movement.movement_type === 'ADJUST';
-  form.elements.quantity.min = isAdjust ? '0' : '1';
-  byId('movement-quantity-label').firstChild.textContent = isAdjust ? 'Jumlah stok sebenarnya *' : 'Jumlah unit *';
-  byId('movement-help').textContent = isAdjust ? 'Isi jumlah stok yang tersedia setelah penghitungan.' : 'Jumlah unit yang masuk atau keluar.';
-  byId('movement-dialog-title').textContent = 'Edit mutasi terbaru';
-  byId('movement-submit').textContent = 'Simpan perubahan';
-  byId('movement-dialog').showModal();
 }
 
 function openMasterDialog(table, id = '') {
@@ -565,38 +781,41 @@ function openMasterDialog(table, id = '') {
 }
 
 function openDialog(id) {
-  if (id === 'movement-dialog' && !state.products.length) {
-    showToast('Tambahkan produk sebelum mencatat mutasi.', true);
+  if (['movement-dialog', 'opname-dialog'].includes(id) && !state.products.length) {
+    showToast('Tambahkan data barang terlebih dahulu.', true);
     return;
   }
   if (id === 'product-dialog') {
     const form = byId('product-form');
     form.reset();
     delete form.dataset.editId;
-    byId('initial-stock-field').hidden = false;
-    byId('product-dialog-title').textContent = 'Tambah produk';
-    byId('product-submit').textContent = 'Simpan produk';
+    form.elements.unit.value = 'pcs';
+    form.elements.min_stock.value = '5';
+    byId('product-dialog-title').textContent = 'Tambah barang';
+    byId('product-submit').textContent = 'Simpan barang';
   }
   if (id === 'movement-dialog') {
     const form = byId('movement-form');
     form.reset();
-    delete form.dataset.editId;
-    form.elements.product_id.disabled = false;
-    form.elements.movement_type.value = 'IN';
-    form.elements.quantity.min = '1';
-    byId('movement-quantity-label').firstChild.textContent = 'Jumlah unit *';
-    byId('movement-help').textContent = 'Jumlah unit yang masuk atau keluar.';
-    byId('movement-dialog-title').textContent = 'Catat mutasi';
-    byId('movement-submit').textContent = 'Simpan mutasi';
+    form.elements.movement_type.value = 'PURCHASE';
+    form.elements.supplier_id.required = true;
+    byId('movement-dialog-title').textContent = 'Catat aktivitas gudang';
+    byId('movement-submit').textContent = 'Simpan aktivitas';
+    updateMovementFields();
+  }
+  if (id === 'opname-dialog') {
+    byId('opname-form').reset();
+    byId('opname-form').elements.counted_by.value = state.session?.user?.id || '';
+    updateOpnameSystemStock();
   }
   byId(id).showModal();
 }
 
 function closeDialog(dialog) {
-  dialog.close();
+  if (dialog?.open) dialog.close();
 }
 
-async function addProduct(event) {
+async function saveProduct(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const editId = form.dataset.editId || '';
@@ -607,136 +826,102 @@ async function addProduct(event) {
     category_name: values.category_name.trim(),
     supplier_name: values.supplier_name.trim(),
     unit: values.unit.trim(),
-    initial_stock: Number(values.initial_stock),
     min_stock: Number(values.min_stock),
-    cost_price: Number(values.cost_price),
-    selling_price: Number(values.selling_price),
   };
   if (state.products.some((item) => item.id !== editId && item.sku.toLocaleUpperCase('id') === product.sku)) {
-    showToast('SKU sudah digunakan produk lain.', true);
+    showToast('Kode barang sudah digunakan.', true);
     return;
   }
   try {
-    if (state.remote) {
-      const path = editId ? `/api/products/${encodeURIComponent(editId)}` : '/api/products';
-      await request(path, { method: editId ? 'PATCH' : 'POST', body: JSON.stringify(product) });
-      await loadData();
-    } else if (editId) {
-      const existing = state.products.find((item) => item.id === editId);
-      if (!existing) throw new Error('Produk tidak ditemukan.');
-      const { initial_stock, ...metadata } = product;
-      Object.assign(existing, metadata);
-      ensureLocalMaster('categories', product.category_name);
-      ensureLocalMaster('suppliers', product.supplier_name);
-      saveLocal();
-      render();
-    } else {
-      const now = new Date().toISOString();
-      const savedProduct = { ...product, id: crypto.randomUUID(), current_stock: product.initial_stock, created_at: now };
-      state.products.push(savedProduct);
-      ensureLocalMaster('categories', product.category_name);
-      ensureLocalMaster('suppliers', product.supplier_name);
-      if (product.initial_stock > 0) {
-        state.movements.unshift({ id: crypto.randomUUID(), product_id: savedProduct.id, product: savedProduct, movement_type: 'IN', quantity: product.initial_stock, stock_before: 0, stock_after: product.initial_stock, note: 'Stok awal', created_at: now });
-      }
-      saveLocal();
-      render();
-    }
+    const path = editId ? `/api/products/${encodeURIComponent(editId)}` : '/api/products';
+    await request(path, { method: editId ? 'PATCH' : 'POST', body: JSON.stringify(product) });
+    await loadData();
     closeDialog(byId('product-dialog'));
-    form.reset();
     delete form.dataset.editId;
-    byId('initial-stock-field').hidden = false;
-    byId('product-dialog-title').textContent = 'Tambah produk';
-    byId('product-submit').textContent = 'Simpan produk';
-    form.elements.unit.value = 'pcs';
-    form.elements.min_stock.value = '5';
-    showToast(editId ? 'Perubahan produk disimpan.' : 'Produk berhasil disimpan.');
+    showToast(editId ? 'Data barang diperbarui.' : 'Barang berhasil ditambahkan.');
   } catch (error) {
     showToast(error.message, true);
   }
 }
 
-async function addMovement(event) {
+async function saveMovement(event) {
   event.preventDefault();
   const form = event.currentTarget;
-  const editId = form.dataset.editId || '';
-  const editedMovement = editId ? state.movements.find((item) => item.id === editId) : null;
   const values = Object.fromEntries(new FormData(form));
-  const input = {
-    product_id: editedMovement?.product_id || values.product_id,
+  const payload = {
+    product_id: values.product_id,
     movement_type: values.movement_type,
     quantity: Number(values.quantity),
+    supplier_id: values.supplier_id || '',
+    source_document_id: values.source_document_id || '',
+    stock_disposition: values.stock_disposition || '',
+    reference: values.reference.trim(),
     note: values.note.trim(),
   };
-  const product = state.products.find((item) => item.id === input.product_id);
-  if (!product) return showToast('Pilih produk yang tersedia.', true);
-  const availableStock = editedMovement ? Number(editedMovement.stock_before) : Number(product.current_stock);
-  if (input.movement_type === 'OUT' && input.quantity > availableStock) {
-    return showToast(`Stok tidak mencukupi. Tersedia ${availableStock} ${product.unit}.`, true);
+  const product = state.products.find((item) => item.id === payload.product_id);
+  if (!product) return showToast('Pilih barang yang tersedia.', true);
+  if (['SALE', 'PURCHASE_RETURN'].includes(payload.movement_type) && payload.quantity > Number(product.current_stock)) {
+    return showToast(`Stok tidak mencukupi. Saldo saat ini ${number.format(product.current_stock)} ${product.unit}.`, true);
   }
-  if (!input.quantity && input.movement_type !== 'ADJUST') return showToast('Jumlah harus lebih dari nol.', true);
   try {
-    if (state.remote) {
-      const path = editId ? `/api/movements/${encodeURIComponent(editId)}` : '/api/movements';
-      await request(path, { method: editId ? 'PATCH' : 'POST', body: JSON.stringify(input) });
-      await loadData();
-    } else if (editedMovement) {
-      const latest = state.movements.find((item) => item.product_id === input.product_id);
-      if (latest?.id !== editId || Number(product.current_stock) !== Number(editedMovement.stock_after)) {
-        throw new Error('Hanya mutasi terbaru yang bisa diedit. Muat ulang data.');
-      }
-      const before = Number(editedMovement.stock_before);
-      const after = input.movement_type === 'IN' ? before + input.quantity : input.movement_type === 'OUT' ? before - input.quantity : input.quantity;
-      if (after < 0) throw new Error('Stok tidak mencukupi untuk perubahan ini.');
-      product.current_stock = after;
-      Object.assign(editedMovement, input, { product, stock_before: before, stock_after: after });
-      saveLocal();
-      render();
-    } else {
-      const before = Number(product.current_stock);
-      const after = input.movement_type === 'IN' ? before + input.quantity : input.movement_type === 'OUT' ? before - input.quantity : input.quantity;
-      product.current_stock = after;
-      const movement = { ...input, id: crypto.randomUUID(), product, stock_before: before, stock_after: after, created_at: new Date().toISOString() };
-      state.movements.unshift(movement);
-      saveLocal();
-      render();
-    }
+    await request('/api/movements', { method: 'POST', body: JSON.stringify(payload) });
+    await loadData();
     closeDialog(byId('movement-dialog'));
     form.reset();
-    delete form.dataset.editId;
-    form.elements.product_id.disabled = false;
-    byId('movement-dialog-title').textContent = 'Catat mutasi';
-    byId('movement-submit').textContent = 'Simpan mutasi';
-    byId('movement-quantity-label').firstChild.textContent = 'Jumlah unit *';
-    byId('movement-quantity-label').querySelector('input').min = '1';
-    byId('movement-help').textContent = 'Jumlah unit yang masuk atau keluar.';
-    showToast(editId ? 'Perubahan mutasi disimpan.' : 'Mutasi stok berhasil dicatat.');
+    showToast('Aktivitas gudang berhasil dicatat.');
   } catch (error) {
     showToast(error.message, true);
   }
 }
 
-async function deleteMovement(id) {
-  const movement = state.movements.find((item) => item.id === id);
-  if (!movement || !window.confirm('Hapus mutasi terbaru dan kembalikan saldo stok sebelumnya?')) return;
-  const latest = state.movements.find((item) => item.product_id === movement.product_id);
-  if (latest?.id !== id) return showToast('Hanya mutasi terbaru produk yang dapat dihapus.', true);
-  const product = state.products.find((item) => item.id === movement.product_id);
-  if (!product) return showToast('Produk terkait tidak ditemukan.', true);
+async function saveOpname(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const values = Object.fromEntries(new FormData(form));
+  const product = state.products.find((item) => item.id === values.product_id);
+  if (!product) return showToast('Pilih barang yang tersedia.', true);
   try {
-    if (state.remote) {
-      await request(`/api/movements/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      await loadData();
-    } else {
-      if (Number(product.current_stock) !== Number(movement.stock_after)) {
-        throw new Error('Saldo stok sudah berubah. Muat ulang data.');
-      }
-      product.current_stock = Number(movement.stock_before);
-      state.movements = state.movements.filter((item) => item.id !== id);
-      saveLocal();
-      render();
-    }
-    showToast('Mutasi dihapus dan saldo stok dikembalikan.');
+    const result = await request('/api/opnames', {
+      method: 'POST',
+      body: JSON.stringify({
+        product_id: values.product_id,
+        physical_stock: Number(values.physical_stock),
+        counted_by: values.counted_by,
+        reference: values.reference.trim(),
+        note: values.note.trim(),
+      }),
+    });
+    await loadData();
+    closeDialog(byId('opname-dialog'));
+    form.reset();
+    showToast('Hasil stok opname dikirim untuk persetujuan. Saldo belum berubah.');
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function reviewOpname(id, decision) {
+  const opname = state.opnames.find((item) => item.id === id);
+  if (!opname || opname.status !== 'PENDING_APPROVAL') return;
+  if (state.session?.user?.id === opname.recorded_by) {
+    showToast('Pencatat tidak dapat memeriksa opname yang dicatatnya sendiri.', true);
+    return;
+  }
+  let rejectionReason = '';
+  if (decision === 'reject') {
+    rejectionReason = window.prompt('Tuliskan alasan penolakan stok opname:')?.trim() || '';
+    if (!rejectionReason) return;
+  } else if (!window.confirm('Setujui hasil opname? Saldo barang akan disesuaikan ke jumlah fisik.')) {
+    return;
+  }
+
+  try {
+    await request(`/api/opnames/${encodeURIComponent(id)}/${decision}`, {
+      method: 'POST',
+      body: JSON.stringify(decision === 'reject' ? { rejection_reason: rejectionReason } : {}),
+    });
+    await loadData();
+    showToast(decision === 'approve' ? 'Stok opname disetujui dan saldo telah disesuaikan.' : 'Stok opname ditolak.');
   } catch (error) {
     showToast(error.message, true);
   }
@@ -747,45 +932,34 @@ async function saveMaster(event) {
   const form = event.currentTarget;
   const table = form.dataset.table;
   const editId = form.dataset.editId || '';
-  const oldItem = (table === 'categories' ? state.categories : state.suppliers).find((item) => item.id === editId);
   const values = Object.fromEntries(new FormData(form));
   const payload = table === 'categories'
     ? { name: values.name.trim() }
     : { name: values.name.trim(), phone: values.phone.trim() || null, email: values.email.trim() || null };
   const list = table === 'categories' ? state.categories : state.suppliers;
   if (list.some((item) => item.id !== editId && item.name.toLocaleLowerCase('id') === payload.name.toLocaleLowerCase('id'))) {
-    return showToast('Nama data master sudah digunakan.', true);
+    return showToast('Nama data sudah digunakan.', true);
   }
-
   try {
-    if (state.remote) {
-      const path = editId ? `/api/${table}/${encodeURIComponent(editId)}` : `/api/${table}`;
-      await request(path, { method: editId ? 'PATCH' : 'POST', body: JSON.stringify(payload) });
-      await loadData();
-    } else if (editId && oldItem) {
-      const oldName = oldItem.name;
-      oldItem.name = payload.name;
-      if (table === 'suppliers') Object.assign(oldItem, { phone: payload.phone, email: payload.email });
-      const getName = table === 'categories' ? getCategoryName : getSupplierName;
-      const field = table === 'categories' ? 'category_name' : 'supplier_name';
-      state.products.forEach((product) => {
-        if (getName(product) !== oldName) return;
-        if (product[field] !== undefined) product[field] = payload.name;
-        if (table === 'categories' && product.category) product.category = { ...product.category, name: payload.name };
-        if (table === 'suppliers' && product.supplier) product.supplier = { ...product.supplier, name: payload.name };
-      });
-      saveLocal();
-      render();
-    } else {
-      list.push({ id: crypto.randomUUID(), ...payload });
-      saveLocal();
-      render();
-    }
-    byId('master-dialog').close();
-    form.reset();
+    const path = editId ? `/api/${table}/${encodeURIComponent(editId)}` : `/api/${table}`;
+    await request(path, { method: editId ? 'PATCH' : 'POST', body: JSON.stringify(payload) });
+    await loadData();
+    closeDialog(byId('master-dialog'));
     delete form.dataset.table;
     delete form.dataset.editId;
-    showToast(editId ? 'Perubahan data master disimpan.' : 'Data master ditambahkan.');
+    showToast(editId ? 'Data pendukung diperbarui.' : 'Data pendukung ditambahkan.');
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function deleteProduct(id) {
+  const product = state.products.find((item) => item.id === id);
+  if (!product || !window.confirm(`Hapus barang "${product.name}"? Barang yang memiliki riwayat persediaan tidak dapat dihapus.`)) return;
+  try {
+    await request(`/api/products/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await loadData();
+    showToast('Data barang dihapus.');
   } catch (error) {
     showToast(error.message, true);
   }
@@ -794,73 +968,40 @@ async function saveMaster(event) {
 async function deleteMaster(table, id) {
   const list = table === 'categories' ? state.categories : state.suppliers;
   const item = list.find((entry) => entry.id === id);
-  if (!item || !window.confirm(`Hapus ${table === 'categories' ? 'kategori' : 'pemasok'} "${item.name}"?`)) return;
+  if (!item) return;
+  if (!window.confirm(`Hapus ${table === 'categories' ? 'kategori' : 'pemasok'} "${item.name}"?`)) return;
   try {
-    if (state.remote) {
-      await request(`/api/${table}/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      await loadData();
-    } else {
-      const getName = table === 'categories' ? getCategoryName : getSupplierName;
-      const field = table === 'categories' ? 'category_name' : 'supplier_name';
-      state.products.forEach((product) => {
-        if (getName(product) === item.name) {
-          if (product[field] !== undefined) product[field] = '';
-          if (table === 'categories') product.category = null;
-          else product.supplier = null;
-        }
-      });
-      const remaining = list.filter((entry) => entry.id !== id);
-      if (table === 'categories') state.categories = remaining;
-      else state.suppliers = remaining;
-      saveLocal();
-      render();
-    }
-    showToast('Data master dihapus. Produk terkait tetap tersimpan.');
-  } catch (error) {
-    showToast(error.message, true);
-  }
-}
-
-async function deleteProduct(id) {
-  const product = state.products.find((item) => item.id === id);
-  if (!product || !window.confirm(`Hapus produk "${product.name}"? Seluruh riwayat mutasi stok produk ini juga akan dihapus.`)) return;
-  try {
-    if (state.remote) {
-      await request(`/api/products/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      await loadData();
-    } else {
-      state.products = state.products.filter((item) => item.id !== id);
-      state.movements = state.movements.filter((item) => item.product_id !== id);
-      saveLocal();
-      render();
-    }
-    showToast('Produk berhasil dihapus.');
+    await request(`/api/${table}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await loadData();
+    showToast('Data dihapus. Barang terkait tetap tersimpan.');
   } catch (error) {
     showToast(error.message, true);
   }
 }
 
 document.addEventListener('click', (event) => {
-  const viewButton = event.target.closest('[data-view]');
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const viewButton = target.closest('[data-view]');
   if (viewButton) return setView(viewButton.dataset.view);
-  const openButton = event.target.closest('[data-open]');
+  const openButton = target.closest('[data-open]');
   if (openButton) return openDialog(openButton.dataset.open);
-  const closeButton = event.target.closest('[data-close]');
+  const closeButton = target.closest('[data-close]');
   if (closeButton) return closeDialog(closeButton.closest('dialog'));
-  const deleteButton = event.target.closest('[data-delete-product]');
+  const deleteButton = target.closest('[data-delete-product]');
   if (deleteButton) deleteProduct(deleteButton.dataset.deleteProduct);
-  const editProductButton = event.target.closest('[data-edit-product]');
+  const editProductButton = target.closest('[data-edit-product]');
   if (editProductButton) openProductEditor(editProductButton.dataset.editProduct);
-  const editMovementButton = event.target.closest('[data-edit-movement]');
-  if (editMovementButton && !editMovementButton.disabled) openMovementEditor(editMovementButton.dataset.editMovement);
-  const deleteMovementButton = event.target.closest('[data-delete-movement]');
-  if (deleteMovementButton && !deleteMovementButton.disabled) deleteMovement(deleteMovementButton.dataset.deleteMovement);
-  const addMasterButton = event.target.closest('[data-add-master]');
+  const addMasterButton = target.closest('[data-add-master]');
   if (addMasterButton) openMasterDialog(addMasterButton.dataset.addMaster);
-  const editMasterButton = event.target.closest('[data-edit-master]');
+  const editMasterButton = target.closest('[data-edit-master]');
   if (editMasterButton) openMasterDialog(editMasterButton.dataset.editMaster, editMasterButton.dataset.masterId);
-  const deleteMasterButton = event.target.closest('[data-delete-master]');
+  const deleteMasterButton = target.closest('[data-delete-master]');
   if (deleteMasterButton) deleteMaster(deleteMasterButton.dataset.deleteMaster, deleteMasterButton.dataset.masterId);
+  const approveOpnameButton = target.closest('[data-approve-opname]');
+  if (approveOpnameButton) reviewOpname(approveOpnameButton.dataset.approveOpname, 'approve');
+  const rejectOpnameButton = target.closest('[data-reject-opname]');
+  if (rejectOpnameButton) reviewOpname(rejectOpnameButton.dataset.rejectOpname, 'reject');
 });
 
 document.querySelectorAll('dialog').forEach((dialog) => {
@@ -869,18 +1010,37 @@ document.querySelectorAll('dialog').forEach((dialog) => {
   });
 });
 byId('product-search').addEventListener('input', renderProducts);
-byId('product-form').addEventListener('submit', addProduct);
-byId('movement-form').addEventListener('submit', addMovement);
+byId('product-form').addEventListener('submit', saveProduct);
+byId('movement-form').addEventListener('submit', saveMovement);
+byId('opname-form').addEventListener('submit', saveOpname);
 byId('master-form').addEventListener('submit', saveMaster);
-byId('movement-form').elements.movement_type.addEventListener('change', (event) => {
-  const isAdjust = event.target.value === 'ADJUST';
-  const quantity = byId('movement-quantity-label').querySelector('input');
-  quantity.min = isAdjust ? '0' : '1';
-  byId('movement-quantity-label').firstChild.textContent = isAdjust ? 'Jumlah stok sebenarnya *' : 'Jumlah unit *';
-  byId('movement-help').textContent = isAdjust ? 'Isi jumlah stok yang tersedia setelah penghitungan.' : 'Jumlah unit yang masuk atau keluar.';
+byId('opname-form').elements.product_id.addEventListener('change', updateOpnameSystemStock);
+byId('retry-data-load').addEventListener('click', async () => {
+  const button = byId('retry-data-load');
+  button.disabled = true;
+  try {
+    await loadData();
+  } catch (error) {
+    reportDataLoadError(error);
+  } finally {
+    button.disabled = false;
+  }
+});
+byId('movement-form').elements.movement_type.addEventListener('change', updateMovementFields);
+byId('movement-form').elements.source_document_id.addEventListener('change', updateMovementFields);
+byId('movement-form').elements.product_id.addEventListener('change', (event) => {
+  const product = state.products.find((item) => item.id === event.currentTarget.value);
+  if (product?.supplier_id) byId('movement-form').elements.supplier_id.value = product.supplier_id;
+  updateMovementFields();
+});
+byId('stock-card-product').addEventListener('change', (event) => loadStockCard(event.currentTarget.value));
+byId('print-stock-card').addEventListener('click', () => {
+  if (!byId('stock-card-product').value) return showToast('Pilih barang terlebih dahulu.', true);
+  window.print();
 });
 byId('mobile-menu').addEventListener('click', () => byId('sidebar').classList.toggle('open'));
 byId('login-form').addEventListener('submit', signIn);
+byId('save-supabase-config').addEventListener('click', saveSupabaseConfig);
 byId('year').textContent = new Date().getFullYear();
 byId('logout-button').addEventListener('click', signOut);
-initializeAuth();
+initialize();
