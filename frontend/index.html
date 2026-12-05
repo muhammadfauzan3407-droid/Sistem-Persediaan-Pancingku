@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7f4">
+  <title>Pancingku | Persediaan Gudang</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <section class="auth-screen" id="auth-screen" hidden>
+    <div class="auth-showcase">
+      <a class="brand auth-brand" href="#" aria-label="Pancingku">
+        <span class="brand-mark">P</span><span><strong>Pancingku</strong><small>SISTEM PERSEDIAAN GUDANG</small></span>
+      </a>
+      <div class="auth-showcase-copy">
+        <span class="showcase-badge"><i></i> Ruang kerja gudang</span>
+        <h2>Stok rapi,<br><span>hari lebih tenang.</span></h2>
+        <p>Semua pergerakan barang pancing dalam satu tempat. Pantau stok, catat aktivitas, dan siap untuk hari berikutnya.</p>
+        <div class="showcase-points"><span>01 <b>Pantau stok</b></span><span>02 <b>Catat mutasi</b></span><span>03 <b>Cek kartu gudang</b></span></div>
+      </div>
+      <img class="auth-illustration" src="fishing-hero.svg" alt="" aria-hidden="true">
+      <span class="auth-caption">PERSEDIAAN GUDANG · PANCINGKU</span>
+    </div>
+    <form id="login-form" class="auth-card">
+      <a class="brand" href="#" aria-label="Pancingku">
+        <span class="brand-mark">P</span><span><strong>Pancingku</strong><small>SISTEM PERSEDIAAN GUDANG</small></span>
+      </a>
+      <div class="login-heading"><p class="eyebrow">SELAMAT DATANG KEMBALI</p><h1>Masuk ke persediaan</h1><p class="muted">Gunakan akun gudang untuk melanjutkan.</p></div>
+      <label>Email<input name="email" type="email" autocomplete="username" required placeholder="nama@tokopancing.com"></label>
+      <label>Kata sandi<input name="password" type="password" autocomplete="current-password" required placeholder="Masukkan kata sandi"></label>
+      <button class="button button-primary" type="submit">Masuk</button>
+      <p id="auth-message" class="form-message" role="status" aria-live="polite"></p>
+      <details class="connection-settings">
+        <summary>Pengaturan koneksi Supabase</summary>
+        <p>Isi URL project dan key <strong>publishable</strong> atau <strong>anon public</strong> dari project yang sama.</p>
+        <label>Project URL<input id="supabase-url" type="url" autocomplete="url" placeholder="https://project-id.supabase.co"></label>
+        <label>Publishable / anon public key<input id="supabase-key" type="text" autocomplete="off" spellcheck="false" placeholder="Tempel key dari Supabase"></label>
+        <button class="button button-secondary" id="save-supabase-config" type="button">Simpan konfigurasi</button>
+        <small id="supabase-config-message" role="status"></small>
+      </details>
+    </form>
+  </section>
+
+  <div class="app-shell" id="app-shell" hidden>
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#dashboard" aria-label="Pancingku, ringkasan">
+        <span class="brand-mark">P</span><span><strong>Pancingku</strong><small>SISTEM PERSEDIAAN GUDANG</small></span>
+      </a>
+      <p class="side-label">PERSEDIAAN</p>
+      <nav class="primary-nav" aria-label="Navigasi persediaan">
+        <button class="nav-link active" data-view="dashboard"><span class="nav-icon" aria-hidden="true">⌂</span><span class="nav-text">Ringkasan</span></button>
+        <button class="nav-link" data-view="products"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-text">Data barang</span><span class="nav-count" id="product-count">0</span></button>
+        <button class="nav-link" data-view="stock-report"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-text">Laporan stok</span></button>
+        <button class="nav-link" data-view="movements"><span class="nav-icon" aria-hidden="true">⇄</span><span class="nav-text">Aktivitas gudang</span></button>
+        <button class="nav-link" data-view="opnames"><span class="nav-icon" aria-hidden="true">✓</span><span class="nav-text">Stok opname</span></button>
+        <button class="nav-link" data-view="stock-card"><span class="nav-icon" aria-hidden="true">▥</span><span class="nav-text">Kartu gudang</span></button>
+        <button class="nav-link" data-view="masters"><span class="nav-icon" aria-hidden="true">◈</span><span class="nav-text">Kategori & pemasok</span></button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="role-note"><strong>Pengguna sistem</strong><span>Pemilik/pengelola dan petugas gudang</span></div>
+        <span class="side-foot">PANCINGKU · <span id="year"></span></span>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <button class="mobile-menu" id="mobile-menu" aria-label="Buka navigasi">☰</button>
+        <div class="breadcrumb"><span>Persediaan</span><span class="slash">/</span><strong id="breadcrumb-title">Ringkasan</strong></div>
+        <div class="topbar-right">
+          <span class="connection" id="connection-state"><i></i><span>Memeriksa koneksi</span></span>
+          <span class="user-email" id="user-email"></span>
+          <button class="logout-button" id="logout-button" type="button">Keluar</button>
+        </div>
+      </header>
+
+      <div class="data-error-banner" id="data-error-banner" role="alert" hidden>
+        <div><strong>Data gagal dimuat</strong><p id="data-error-message"></p></div>
+        <button class="button button-secondary button-small" id="retry-data-load" type="button">Coba lagi</button>
+      </div>
+
+      <div class="page-content">
+        <section class="view active" id="view-dashboard">
+          <div class="dashboard-hero">
+            <div class="dashboard-hero-copy">
+              <span class="showcase-badge"><i></i> SIKLUS PERSEDIAAN</span>
+              <h1>Ringkasan gudang</h1>
+              <p>Pantau stok dan aktivitas barang pancingmu. Semua catatan gudang, tertata dalam satu tempat.</p>
+              <div class="heading-actions"><button class="button button-light" data-open="movement-dialog"><span aria-hidden="true">＋</span> Catat aktivitas</button><button class="button button-glass" data-open="opname-dialog">Cek stok fisik</button></div>
+            </div>
+            <img class="dashboard-illustration" src="fishing-hero.svg" alt="" aria-hidden="true">
+            <span class="hero-decoration hero-decoration-one"></span><span class="hero-decoration hero-decoration-two"></span>
+          </div>
+          <div class="stats-grid">
+            <article class="stat stat-products"><span class="stat-icon" aria-hidden="true">▤</span><span>Total jenis barang</span><strong id="stat-products">0</strong><small>Barang yang terdaftar</small></article>
+            <article class="stat stat-green"><span class="stat-icon" aria-hidden="true">↗</span><span>Total unit persediaan</span><strong id="stat-units">0</strong><small>Saldo seluruh barang</small></article>
+            <article class="stat stat-amber"><span class="stat-icon" aria-hidden="true">!</span><span>Stok perlu diperiksa</span><strong id="stat-low">0</strong><small>Di bawah atau sama dengan batas minimum</small></article>
+            <article class="stat stat-blue"><span class="stat-icon" aria-hidden="true">◈</span><span>Kategori barang</span><strong id="stat-categories">0</strong><small>Kelompok data barang</small></article>
+          </div>
+          <section class="panel">
+            <div class="panel-heading"><div><h2>Stok perlu diperiksa</h2><p>Barang yang mencapai batas minimum.</p></div><button class="text-button" data-view="products">Lihat data barang →</button></div>
+            <div id="low-stock-list" class="stock-list"></div>
+          </section>
+          <section class="panel">
+            <div class="panel-heading"><div><h2>Aktivitas gudang terbaru</h2><p>Pembelian, penjualan, retur, dan penyesuaian hasil opname.</p></div><button class="text-button" data-view="movements">Lihat semua →</button></div>
+            <div id="recent-movements" class="recent-list"></div>
+          </section>
+        </section>
+
+        <section class="view" id="view-products">
+          <div class="page-heading"><div><p class="eyebrow">DATA MASTER PERSEDIAAN</p><h1>Data barang</h1><p class="subheading">Kelola identitas, satuan, kategori, dan batas minimum barang.</p></div><button class="button button-primary" data-owner-only data-open="product-dialog">＋ Tambah barang</button></div>
+          <section class="panel table-panel">
+            <div class="table-toolbar"><label class="search-wrap"><span aria-hidden="true">⌕</span><input id="product-search" type="search" placeholder="Cari nama atau kode barang..." aria-label="Cari barang"></label><span class="result-count" id="product-results">0 barang</span></div>
+            <div class="table-scroll"><table><thead><tr><th>KODE</th><th>NAMA BARANG</th><th>KATEGORI</th><th>SALDO STOK</th><th>BATAS MINIMUM</th><th>AKSI</th></tr></thead><tbody id="products-table"></tbody></table></div>
+            <div id="products-empty" class="empty-state"><strong>Belum ada data barang</strong><p>Tambahkan barang untuk mulai mencatat persediaan gudang.</p><button class="button button-primary" data-open="product-dialog">＋ Tambah barang</button></div>
+          </section>
+        </section>
+
+        <section class="view" id="view-stock-report">
+          <div class="page-heading"><div><p class="eyebrow">POSISI PERSEDIAAN</p><h1>Laporan stok</h1><p class="subheading">Posisi akhir saat ini untuk semua barang, tanpa riwayat mutasi.</p></div></div>
+          <section class="panel table-panel">
+            <div class="panel-heading"><div><h2>Stok semua barang</h2><p>Saldo stok terkini dan batas minimum setiap barang.</p></div><span class="result-count" id="stock-report-results">0 barang</span></div>
+            <div class="table-scroll"><table><thead><tr><th>KODE</th><th>NAMA BARANG</th><th>SATUAN</th><th>STOK</th><th>MINIMUM</th></tr></thead><tbody id="stock-report-table"></tbody></table></div>
+            <div id="stock-report-empty" class="empty-state"><strong>Belum ada data barang</strong><p>Barang yang terdaftar akan tampil di laporan stok ini.</p></div>
+          </section>
+        </section>
+
+        <section class="view" id="view-movements">
+          <div class="page-heading"><div><p class="eyebrow">CATATAN PERGERAKAN</p><h1>Aktivitas gudang</h1><p class="subheading">Catat penerimaan, pengeluaran, dan retur barang berdasarkan jumlah stok.</p></div><button class="button button-primary" data-open="movement-dialog">＋ Catat aktivitas</button></div>
+          <section class="panel table-panel">
+            <div class="panel-heading"><div><h2>Riwayat aktivitas persediaan</h2><p>Pencatatan barang berdasarkan kuantitas dan saldo stok.</p></div><span class="result-count" id="movement-results">0 aktivitas</span></div>
+            <div class="table-scroll"><table><thead><tr><th>WAKTU</th><th>BARANG</th><th>JENIS AKTIVITAS</th><th>QTY</th><th>SALDO SEBELUM → SESUDAH</th><th>REFERENSI / CATATAN</th><th>DICATAT OLEH</th></tr></thead><tbody id="movements-table"></tbody></table></div>
+            <div id="movements-empty" class="empty-state"><strong>Belum ada aktivitas gudang</strong><p>Aktivitas pembelian, penjualan, dan retur akan tercatat di sini.</p></div>
+          </section>
+        </section>
+
+        <section class="view" id="view-opnames">
+          <div class="page-heading"><div><p class="eyebrow">PEMERIKSAAN FISIK</p><h1>Stok opname</h1><p class="subheading">Bandingkan saldo menurut sistem dengan hasil hitung fisik. Selisih baru menjadi penyesuaian setelah disetujui.</p></div><button class="button button-primary" data-open="opname-dialog">＋ Catat stok opname</button></div>
+          <section class="panel table-panel">
+            <div class="panel-heading"><div><h2>Riwayat stok opname</h2><p>Saldo hanya disesuaikan setelah hasil opname disetujui oleh pengguna lain.</p></div><span class="result-count" id="opname-results">0 opname</span></div>
+            <div class="table-scroll"><table><thead><tr><th>WAKTU</th><th>BARANG</th><th>STOK SISTEM</th><th>STOK FISIK</th><th>SELISIH</th><th>STATUS</th><th>DIHITUNG OLEH</th><th>DICATAT OLEH</th><th>DIPERIKSA OLEH</th><th>CATATAN / KEPUTUSAN</th><th>AKSI</th></tr></thead><tbody id="opnames-table"></tbody></table></div>
+            <div id="opnames-empty" class="empty-state"><strong>Belum ada stok opname</strong><p>Catat hasil hitung fisik untuk membandingkannya dengan saldo sistem.</p></div>
+          </section>
+        </section>
+
+        <section class="view" id="view-stock-card">
+          <div class="page-heading"><div><p class="eyebrow">LAPORAN PERSEDIAAN</p><h1>Kartu gudang</h1><p class="subheading">Jejak barang masuk dan keluar beserta saldo berjalan per barang.</p></div><button class="button button-secondary" id="print-stock-card" type="button">Cetak kartu</button></div>
+          <section class="panel table-panel">
+            <div class="table-toolbar"><label class="filter-label">Pilih barang<select id="stock-card-product"><option value="">Pilih barang untuk melihat kartu</option></select></label><span class="result-count" id="stock-card-results">0 catatan</span></div>
+            <div id="stock-card-summary" class="card-summary" hidden></div>
+            <div class="table-scroll"><table><thead><tr><th>TANGGAL</th><th>JENIS / SUMBER</th><th>REFERENSI / CATATAN</th><th>BARANG MASUK</th><th>BARANG KELUAR</th><th>SALDO</th><th>DICATAT OLEH</th></tr></thead><tbody id="stock-card-table"></tbody></table></div>
+            <div id="stock-card-empty" class="empty-state"><strong>Pilih barang untuk membuat kartu gudang</strong><p>Kartu menampilkan saldo berjalan, mutasi, dan penyesuaian stok opname.</p></div>
+          </section>
+        </section>
+
+        <section class="view" id="view-masters">
+          <div class="page-heading"><div><p class="eyebrow">DATA PENDUKUNG</p><h1>Kategori & pemasok</h1><p class="subheading">Data referensi untuk pengelompokan barang dan sumber pengadaan.</p></div></div>
+          <div class="master-grid">
+            <section class="panel master-panel"><div class="panel-heading"><div><h2>Kategori barang</h2><p>Kelompokkan barang untuk memudahkan pencarian.</p></div><button class="button button-secondary button-small" data-owner-only data-add-master="categories">＋ Tambah kategori</button></div><div id="categories-list" class="master-list"></div></section>
+            <section class="panel master-panel"><div class="panel-heading"><div><h2>Pemasok</h2><p>Referensi sumber barang, tanpa pencatatan nilai pembelian.</p></div><button class="button button-secondary button-small" data-owner-only data-add-master="suppliers">＋ Tambah pemasok</button></div><div id="suppliers-list" class="master-list"></div></section>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <dialog class="form-dialog" id="product-dialog">
+    <form id="product-form">
+      <div class="dialog-heading"><div><p class="eyebrow">DATA BARANG</p><h2 id="product-dialog-title">Tambah barang</h2></div><button class="close-button" type="button" data-close aria-label="Tutup">×</button></div>
+      <div class="form-grid">
+        <label>Kode barang *<input name="sku" required maxlength="40" placeholder="Contoh: BRG-001"></label>
+        <label>Nama barang *<input name="name" required maxlength="120" placeholder="Nama barang"></label>
+        <label>Kategori<input name="category_name" list="category-options" maxlength="80" placeholder="Pilih atau ketik kategori"><datalist id="category-options"></datalist></label>
+        <label>Pemasok utama<input name="supplier_name" list="supplier-options" maxlength="120" placeholder="Pilih atau ketik pemasok"><datalist id="supplier-options"></datalist></label>
+        <label>Satuan *<input name="unit" required maxlength="20" value="pcs" placeholder="pcs, set, roll"></label>
+        <label>Batas minimum stok *<input name="min_stock" type="number" min="0" step="1" value="5" required></label>
+      </div>
+      <p class="form-hint">Saldo awal barang dimulai dari nol. Catat penerimaan barang atau lakukan stok opname untuk memperbarui saldo.</p>
+      <div class="dialog-actions"><button class="button button-secondary" type="button" data-close>Batal</button><button class="button button-primary" id="product-submit" type="submit">Simpan barang</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="form-dialog compact-dialog" id="movement-dialog">
+    <form id="movement-form">
+      <div class="dialog-heading"><div><p class="eyebrow">AKTIVITAS PERSEDIAAN</p><h2 id="movement-dialog-title">Catat aktivitas gudang</h2></div><button class="close-button" type="button" data-close aria-label="Tutup">×</button></div>
+      <div class="form-grid single-column">
+        <label>Barang *<select name="product_id" required><option value="">Pilih barang</option></select></label>
+        <label>Jenis aktivitas *
+          <select name="movement_type" required>
+            <option value="PURCHASE">Penerimaan pembelian</option>
+            <option value="SALE">Pengeluaran penjualan</option>
+            <option value="PURCHASE_RETURN">Retur pembelian (barang keluar)</option>
+            <option value="SALES_RETURN">Retur penjualan (barang dikembalikan)</option>
+          </select>
+        </label>
+        <label>Jumlah barang *<input name="quantity" type="number" min="1" step="1" required><small id="movement-help">Masukkan jumlah barang yang diterima atau dikeluarkan.</small></label>
+        <label id="movement-supplier-field" hidden>Pemasok<select name="supplier_id"><option value="">Pilih pemasok</option></select></label>
+        <label id="movement-source-field" hidden>Dokumen asal retur<select name="source_document_id"><option value="">Pilih dokumen asal</option></select></label>
+        <label id="movement-disposition-field" hidden>Kondisi barang retur penjualan *
+          <select name="stock_disposition">
+            <option value="">Pilih kondisi barang</option>
+            <option value="RESTOCK">Layak — masukkan kembali ke stok tersedia</option>
+            <option value="QUARANTINE">Rusak/tidak layak — karantina, jangan tambah stok</option>
+          </select>
+          <small>Barang karantina tercatat sebagai retur, tetapi tidak menambah stok tersedia.</small>
+        </label>
+        <label>Nomor dokumen<input name="reference" maxlength="80" placeholder="Kosongkan agar kode dibuat otomatis"></label>
+        <label>Catatan<input name="note" maxlength="240" placeholder="Keterangan aktivitas (opsional)"></label>
+        <p class="form-hint">Pencatatan ini hanya memperbarui jumlah barang dan saldo stok.</p>
+      </div>
+      <div class="dialog-actions"><button class="button button-secondary" type="button" data-close>Batal</button><button class="button button-primary" id="movement-submit" type="submit">Simpan aktivitas</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="form-dialog compact-dialog" id="opname-dialog">
+    <form id="opname-form">
+      <div class="dialog-heading"><div><p class="eyebrow">PEMERIKSAAN FISIK</p><h2>Catat stok opname</h2></div><button class="close-button" type="button" data-close aria-label="Tutup">×</button></div>
+      <div class="form-grid single-column">
+        <label>Barang *<select name="product_id" required><option value="">Pilih barang</option></select></label>
+        <div class="system-stock-box"><span>Stok menurut sistem saat ini</span><strong id="opname-system-stock">Pilih barang</strong></div>
+        <label>Jumlah stok fisik *<input name="physical_stock" type="number" min="0" step="1" required><small>Hitung langsung jumlah fisik barang yang tersedia.</small></label>
+        <label>Dihitung oleh *<select name="counted_by" required><option value="">Pilih petugas penghitung</option></select></label>
+        <label>Nomor dokumen opname<input name="reference" maxlength="80" placeholder="Kosongkan agar kode dibuat otomatis"></label>
+        <label>Catatan<input name="note" maxlength="240" placeholder="Keterangan hasil pemeriksaan (opsional)"></label>
+        <p class="form-hint">Hasil akan berstatus menunggu persetujuan. Saldo barang belum berubah sampai disetujui oleh pengguna lain.</p>
+      </div>
+      <div class="dialog-actions"><button class="button button-secondary" type="button" data-close>Batal</button><button class="button button-primary" type="submit">Simpan stok opname</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="form-dialog compact-dialog" id="master-dialog">
+    <form id="master-form">
+      <div class="dialog-heading"><div><p class="eyebrow">DATA PENDUKUNG</p><h2 id="master-dialog-title">Tambah data</h2></div><button class="close-button" type="button" data-close aria-label="Tutup">×</button></div>
+      <div class="form-grid single-column">
+        <label>Nama *<input name="name" required maxlength="120" placeholder="Nama kategori atau pemasok"></label>
+        <div id="supplier-fields" class="form-grid single-column" hidden><label>Nomor telepon<input name="phone" maxlength="40" placeholder="Nomor telepon"></label><label>Email<input name="email" type="email" maxlength="160" placeholder="alamat@email.com"></label></div>
+      </div>
+      <div class="dialog-actions"><button class="button button-secondary" type="button" data-close>Batal</button><button class="button button-primary" id="master-submit" type="submit">Simpan</button></div>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

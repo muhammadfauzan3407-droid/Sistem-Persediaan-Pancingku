@@ -1,8 +1,16 @@
-# Sistem Persediaan Pancingku
+# Sistem Persediaan Gudang Pancingku
 
-Aplikasi inventaris sederhana dengan frontend HTML/CSS/JavaScript dan backend Node.js bawaan. Database menggunakan Supabase PostgreSQL. Tidak memakai `package.json` maupun `env.example`.
+Aplikasi pencatatan persediaan untuk usaha mikro. Fokusnya hanya pada data barang dan kuantitas stok di gudang: penerimaan pembelian, pengeluaran penjualan, retur pembelian, retur penjualan, stok opname, dan kartu gudang. Aplikasi ini tidak mencatat faktur, pembayaran, nilai pembelian/penjualan, produksi, atau HPP.
 
-Website= https://muhammadfauzan3407-droid.github.io/Sistem-Persediaan-Pancingku/
+## Fitur dan alur
+
+1. Pemilik/pengelola mendaftarkan barang, satuan, kategori, pemasok, dan batas minimum stok.
+2. Petugas gudang mencatat kuantitas barang masuk atau keluar untuk pembelian, penjualan, dan masing-masing retur. Sistem menyimpan saldo sebelum/sesudah dan akun pencatat.
+3. Retur pembelian dan penjualan ditautkan ke dokumen asal dan jumlah retur divalidasi. Retur penjualan wajib ditandai layak masuk stok atau rusak/karantina; barang karantina tidak menambah saldo tersedia.
+4. Petugas melakukan stok opname dengan memilih barang, melihat saldo menurut sistem, memilih profil penghitung, dan memasukkan jumlah fisik. Hasil menunggu persetujuan; saldo hanya berubah setelah pengguna lain menyetujuinya. Persetujuan mencatat pemeriksa dan membuat mutasi penyesuaian secara atomik, sedangkan penolakan memerlukan alasan.
+5. Kartu gudang menampilkan urutan mutasi, kuantitas masuk/keluar, saldo berjalan, referensi, dan pencatat. Kartu dapat dicetak.
+
+Setiap dokumen penerimaan, pengeluaran, atau retur mencatat satu barang dan kuantitas. Sistem ini tidak menyimpan harga, pembeli, faktur, pembayaran, produksi, ataupun HPP.
 
 ## Struktur
 
@@ -14,65 +22,34 @@ frontend/
 backend/
   app.js
   schema.sql
+docs/
+  skema-sistem-persediaan.md
 ```
 
-## ERD
+## Menjalankan aplikasi
 
-```mermaid
-erDiagram
-  CATEGORIES ||--o{ PRODUCTS : mengelompokkan
-  SUPPLIERS ||--o{ PRODUCTS : memasok
-  PRODUCTS ||--o{ STOCK_MOVEMENTS : memiliki
+1. Buka Supabase **SQL Editor**, lalu jalankan seluruh `backend/schema.sql`. Skrip ini membuat profil pengguna, master barang, dokumen penerimaan/pengeluaran/retur, mutasi kartu gudang, opname, dan fungsi transaksional. Skrip memigrasikan jenis mutasi versi sebelumnya serta menghapus kolom harga modal dan harga jual yang tidak dipakai sistem persediaan.
+2. Di Supabase **Authentication > Users**, buat atau undang akun pemilik/pengelola dan petugas gudang. Pastikan email sudah dikonfirmasi.
+3. Pilih salah satu cara membuka aplikasi:
 
-  CATEGORIES {
-    uuid id PK
-    text name UK
-    timestamptz created_at
-  }
-  SUPPLIERS {
-    uuid id PK
-    text name UK
-    text phone
-    text email
-    timestamptz created_at
-  }
-  PRODUCTS {
-    uuid id PK
-    text sku UK
-    text name
-    uuid category_id FK
-    uuid supplier_id FK
-    text unit
-    integer current_stock
-    integer min_stock
-    numeric cost_price
-    numeric selling_price
-    timestamptz created_at
-  }
-  STOCK_MOVEMENTS {
-    uuid id PK
-    uuid product_id FK
-    text movement_type
-    integer quantity
-    integer stock_before
-    integer stock_after
-    text note
-    timestamptz created_at
-  }
-```
-
-## Menjalankan
-
-1. Di Supabase, buka **SQL Editor**, jalankan seluruh isi `backend/schema.sql`.
-2. Di **Authentication > Users**, buat atau undang pengguna dengan email dan password. Pastikan email sudah dikonfirmasi; provider email project harus aktif.
-3. Buka `frontend/index.html` langsung atau gunakan Node.js 18+ untuk menjalankan server:
+   - **Langsung:** buka `frontend/index.html`, atau sajikan folder `frontend` dengan ekstensi Live Server di VS Code. Untuk alamat lokal seperti `localhost:5500` atau `127.0.0.1:3100`, aplikasi memakai Supabase secara langsung dari browser; backend Node.js tidak diperlukan.
+   - **Dengan backend (disarankan):** jalankan server menggunakan Node.js 18 atau lebih baru:
 
    ```powershell
    node backend/app.js
    ```
 
-4. Jika memakai server, buka `http://localhost:3000`. Masuk dengan email/password pengguna Supabase.
+   Lalu buka `http://localhost:3000`.
 
-URL dan publishable key project telah diatur di `frontend/app.js` dan `backend/app.js`. RLS hanya mengizinkan role `authenticated`; jangan mengganti publishable key dengan `service_role` key.
+URL dan publishable key Supabase bawaan tersedia di konfigurasi frontend/backend. Jika login menampilkan `Invalid API key`, buka **Pengaturan koneksi Supabase** pada halaman login dan masukkan URL serta publishable/anon public key dari project yang sama. Pengaturan disimpan hanya di browser tersebut; backend menerima public key browser untuk permintaan data yang tetap dilindungi access token pengguna dan RLS. Untuk konfigurasi backend lain, atur variabel lingkungan `SUPABASE_URL` dan `SUPABASE_PUBLISHABLE_KEY`. Jangan gunakan atau menaruh `service_role` key di aplikasi.
 
-Schema SQL perlu dijalankan ulang setelah perubahan CRUD. Produk dapat ditambah, diedit, dan dihapus; ketika dihapus, seluruh riwayat mutasinya ikut dihapus. Kategori dan pemasok dapat dikelola terpisah; bila dihapus, produk terkait tetap ada tanpa relasi tersebut. Mutasi yang diedit atau dihapus harus menjadi mutasi terbaru produknya, dan stok akan dihitung ulang dalam transaksi.
+## Pengguna
+
+- **Pemilik/pengelola usaha:** mengelola data barang, kategori, pemasok, dan memantau persediaan.
+- **Petugas gudang:** mencatat pergerakan barang, melakukan stok opname, serta melihat atau mencetak kartu gudang.
+
+Semua pengguna yang login memakai ruang persediaan bersama. Penghitung dipilih dari profil, pencatat diambil dari akun yang mengirim hasil, dan pemeriksa diambil dari akun lain yang menyetujui atau menolak opname. Pencatat tidak dapat menyetujui hasil yang dicatatnya sendiri.
+
+Peran dibatasi di tingkat database: `user1@gmail.com` adalah `owner` dan mengelola barang, kategori, serta pemasok. Akun lain menjadi `staff` dan dapat mencatat aktivitas gudang serta membuat atau memeriksa stok opname.
+
+Untuk ERD, kamus data, definisi selisih stok, dan rincian endpoint, lihat [docs/skema-sistem-persediaan.md](docs/skema-sistem-persediaan.md).
