@@ -1,5 +1,4 @@
-const isGitHubPages = window.location.hostname.endsWith('.github.io');
-if (window.location.protocol === 'file:' || isGitHubPages) {const state = {
+{const state = {
   products: [],
   stockReport: [],
   movements: [],
@@ -313,8 +312,8 @@ async function loadData() {
 }
 
 async function initialize() {
-  const savedConfig = savedSupabaseConfig();
-  if (window.location.protocol === 'file:') {
+  const isGitHubPages = window.location.hostname.endsWith('.github.io');
+if (window.location.protocol === 'file:' || isGitHubPages) {
     state.supabase = savedConfig || DEFAULT_SUPABASE;
     state.apiMode = 'direct';
   } else {
