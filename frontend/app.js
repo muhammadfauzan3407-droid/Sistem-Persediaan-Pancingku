@@ -20,7 +20,7 @@ const AUTH_SESSION_KEY = 'pancingku-auth-session';
 const SUPABASE_CONFIG_KEY = 'pancingku-supabase-config';
 const DEFAULT_SUPABASE = {
   url: 'https://jgozamfkazsgcuoihael.supabase.co',
-  publishableKey: 'sb_publishable_G1UqqY5wrcHQyA0Eur1yvQ_To_yqsj',
+  publishableKey: 'sb_publishable_G1UqqY5wrcHQyA0Eur1yvQ_To_yqsTj',
 };
 const byId = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat('id-ID');
