@@ -1,4 +1,5 @@
-const state = {
+const isGitHubPages = window.location.hostname.endsWith('.github.io');
+if (window.location.protocol === 'file:' || isGitHubPages) {const state = {
   products: [],
   stockReport: [],
   movements: [],
