@@ -312,8 +312,9 @@ async function loadData() {
 }
 
 async function initialize() {
+  const savedConfig = savedSupabaseConfig();
   const isGitHubPages = window.location.hostname.endsWith('.github.io');
-if (window.location.protocol === 'file:' || isGitHubPages) {
+  if (window.location.protocol === 'file:' || isGitHubPages) {
     state.supabase = savedConfig || DEFAULT_SUPABASE;
     state.apiMode = 'direct';
   } else {
